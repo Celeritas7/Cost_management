@@ -630,14 +630,21 @@ function captureBrand(name) {
   return null;
 }
 function captureCatalogue(expenses, shops = []) {
-  const names = new Map(), ids = new Map();
+  const names = new Map(), ids = new Map(), brands = new Set(), locations = new Map();
   for (const row of [...expenses, ...shops]) {
     const name = row.shop || row.name, key = captureText(name);
     if (!key) continue;
     names.set(key, name);
     if (row.place_id) ids.set(row.place_id, name);
+    const brand = captureBrand(key);
+    if (brand) brands.add(brand.key);
+    const label = captureText(row.place_name);
+    if (label) {
+      if (!locations.has(key)) locations.set(key, new Set());
+      locations.get(key).add(label);
+    }
   }
-  return { names, ids, prefixes: [...names.keys()].sort((a, b) => b.length - a.length) };
+  return { names, ids, brands, locations, prefixes: [...names.keys()].sort((a, b) => b.length - a.length) };
 }
 function captureIdentity(candidate, catalogue) {
   const name = captureText(candidate.name);
@@ -665,17 +672,84 @@ function captureQueryMatches(name, query) {
     return text.includes(word);
   });
 }
-function rankCaptureShops(candidates, catalogue, query = "") {
+// Guard the client independently of the deployed Places handler and cached
+// payloads. A general establishment or a transport/civic landmark is not a shop.
+const CAPTURE_MERCHANT_TYPES = new Set(["store", "discount_store", "home_goods_store", "department_store", "book_store",
+  "hardware_store", "electronics_store", "clothing_store", "shoe_store", "furniture_store", "gift_shop",
+  "sporting_goods_store", "pet_store", "convenience_store", "grocery_store", "grocery_or_supermarket", "supermarket",
+  "food_store", "market", "liquor_store", "drugstore", "pharmacy", "restaurant", "cafe", "coffee_shop", "bakery",
+  "meal_takeaway", "meal_delivery", "bar", "dessert_shop"]);
+const CAPTURE_NON_SHOPS = new Set(["taxi_stand", "library", "school", "primary_school", "secondary_school",
+  "university", "real_estate_agency", "lawyer", "corporate_office", "shopping_mall", "train_station", "subway_station",
+  "bus_station", "transit_station", "local_government_office", "city_hall", "police", "fire_station", "park",
+  "parking", "tourist_attraction"]);
+const captureMerchantType = t => CAPTURE_MERCHANT_TYPES.has(t) || t.endsWith("_store") || t.endsWith("_restaurant");
+function captureEligible(candidate) {
+  if (!candidate || !captureText(candidate.name)) return false;
+  if (candidate.source === "pin") return true; // only created from the filtered local pin list
+  const primary = captureText(candidate.primary_type || candidate.primaryType);
+  const types = [...(Array.isArray(candidate.types) ? candidate.types : []),
+    ...(Array.isArray(candidate.place_types) ? candidate.place_types : [])].map(captureText);
+  if (CAPTURE_NON_SHOPS.has(primary) || (!primary && types.some(t => CAPTURE_NON_SHOPS.has(t)))) return false;
+  return captureMerchantType(primary) || types.some(captureMerchantType);
+}
+function captureCoordinates(p) {
+  return !!p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180;
+}
+function capturePinCandidates(pins) {
+  return pins.filter(p => p.shop && captureCoordinates(p) &&
+    /^(supermarket|convenience|konbini|コンビニ|asian shop|restaurant|daily need stuffs|shopping|café|cafe|food|groceries|retail|pharmacy|drugstore|clothing|bakery|bookstore|book shop|liquor store)$/i.test(String(p.category || "").trim()))
+    .map(p => ({ name: p.shop, place_name: p.areaName || (p.label !== p.shop ? p.label : "") || "",
+      lat: p.lat, lng: p.lng, pin_key: p.lat + "," + p.lng, source: "pin" }));
+}
+function capturePriority(candidate, catalogue) {
+  if (candidate.source === "pin" || (candidate.place_id && catalogue.ids.has(candidate.place_id))) return 3;
+  const identity = captureIdentity(candidate, catalogue);
+  const key = captureText(candidate.name), brand = captureBrand(key);
+  const labels = catalogue.locations.get(captureText(identity.saved));
+  if (labels && [candidate.place_name, candidate.address, identity.branch].some(label => label && labels.has(captureText(label)))) return 2;
+  if (brand && key !== brand.prefix && catalogue.names.has(key)) return 2;
+  return identity.saved || (brand && catalogue.brands.has(brand.key)) ? 1 : 0;
+}
+function captureSameMerchant(a, b) {
+  const an = captureText(a.name), bn = captureText(b.name);
+  if (an === bn) return true;
+  const ab = captureBrand(an), bb = captureBrand(bn);
+  // Different named branches are never collapsed merely because they share a chain.
+  return !!ab && !!bb && ab.key === bb.key && (an === ab.prefix || bn === bb.prefix);
+}
+function rankCaptureShops(candidates, catalogue, query = "", position = null, radius = Infinity) {
+  const compare = (a, b) => b.priority - a.priority || a.distance_m - b.distance_m;
   const seen = new Set();
-  return candidates.filter(c => !query || captureQueryMatches(c.name + (c.place_name ? " " + c.place_name : ""), query))
-    .map(c => ({ ...c, known: c.source === "pin" || !!captureIdentity(c, catalogue).saved }))
-    .sort((a, b) => Number(b.known) - Number(a.known) || a.distance_m - b.distance_m)
+  const ranked = candidates.filter(captureEligible)
+    .filter(c => !query || captureQueryMatches([c.name, c.place_name, c.address].filter(Boolean).join(" "), query))
+    .map(c => {
+      // Cached coordinates may have been queried from a slightly different position.
+      const distance = captureCoordinates(position) && captureCoordinates(c) ? Math.round(distanceMeters(position, c)) : c.distance_m;
+      const priority = capturePriority(c, catalogue);
+      return { ...c, distance_m: distance, priority, known: priority > 0 };
+    })
+    .filter(c => Number.isFinite(c.distance_m) && c.distance_m >= 0 && c.distance_m <= radius)
+    .sort(compare)
     .filter(c => {
-      const key = c.place_id || JSON.stringify([captureText(c.name), c.pin_key || c.address]);
+      const key = c.place_id || JSON.stringify([captureText(c.name), c.pin_key || captureText(c.address || c.place_name)]);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
-    }).slice(0, 5);
+    });
+  // A known local pin and its provider result should occupy one slot, not two.
+  // Only reconcile a pin with one unambiguous, very close matching merchant;
+  // retain the provider identity for the existing branch-confirmation flow.
+  const providers = ranked.filter(c => c.source !== "pin");
+  const mergedPins = new Set();
+  for (const pin of ranked.filter(c => c.source === "pin" && captureCoordinates(c))) {
+    const matches = providers.filter(c => captureCoordinates(c) && captureSameMerchant(pin, c) && distanceMeters(pin, c) <= 25);
+    if (matches.length !== 1) continue;
+    const match = matches[0];
+    match.priority = Math.max(pin.priority, match.priority); match.known = true;
+    mergedPins.add(pin);
+  }
+  return ranked.filter(c => !mergedPins.has(c)).sort(compare).slice(0, 5);
 }
 
 function enrichRow(r) {
@@ -6542,7 +6616,7 @@ function ShopCaptureView({ allExpenses }) {
     if (lookupBusy.current) return;
     lookupBusy.current = true;
     setLocState("locating"); setLocErr(""); setCands(null); setSaved(false); setForm(null);
-    setCandSource(null); setSearch({ query, wider });
+    setCandSource(null); setCapped(false); setSearch({ query, wider });
     try {
       const fix = await new Promise((resolve, reject) => {
         if (!navigator.geolocation) { reject(new Error("Location is unavailable. You can enter the shop manually.")); return; }
@@ -6551,11 +6625,9 @@ function ShopCaptureView({ allExpenses }) {
       });
       const pos = { lat: fix.coords.latitude, lng: fix.coords.longitude };
       const radius = query ? (wider ? 3000 : 750) : 300;
-      const pins = stopPins.filter(p => p.shop && /^(supermarket|convenience|asian shop|restaurant|daily need stuffs|shopping|café|cafe|food|groceries|retail|pharmacy)$/i.test(p.category))
-        .map(p => ({ name: p.shop, place_name: p.areaName || (p.label !== p.shop ? p.label : "") || "",
-          pin_key: p.lat + "," + p.lng, source: "pin", distance_m: Math.round(distanceMeters(pos, p)) }))
-        .filter(p => p.distance_m <= radius);
-      const local = rankCaptureShops(pins, catalogue, query);
+      if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
+      const pins = capturePinCandidates(stopPins);
+      const local = rankCaptureShops(pins, catalogue, query, pos, radius);
       setCands(local);
       if (local.length === 5 || navigator.onLine === false) {
         if (!local.length) setLocErr("Offline. No matching saved shops nearby. You can enter the shop manually.");
@@ -6565,8 +6637,8 @@ function ShopCaptureView({ allExpenses }) {
       if (res?.calls != null) setHubCalls(res.calls);
       if (res?.status === "capped") { setCapped(true); setLocErr("Monthly lookup limit reached. Choose a saved shop or enter the name manually."); return; }
       if (!Array.isArray(res?.candidates)) throw new Error(res?.reason || "Shop search is unavailable. You can enter the name manually.");
-      const places = res.candidates.map(c => ({ ...c, place_types: c.types || [], source: "google" }));
-      const results = rankCaptureShops([...places, ...pins], catalogue, query);
+      const places = res.candidates.filter(c => c && typeof c === "object").map(c => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
+      const results = rankCaptureShops([...places, ...pins], catalogue, query, pos, radius);
       setCapped(false); setCandSource(res.cached ? "cache" : "google"); setCands(results);
       if (!results.length) setLocErr(query ? `No shops matching “${query}” within ${wider ? "3 km" : "750 m"}.` : "No shops found within 300 m. Try a shop name.");
     } catch (e) {
@@ -6623,7 +6695,7 @@ function ShopCaptureView({ allExpenses }) {
                 <strong style={{ fontSize: 13, color: theme.textMuted, marginTop: 10 }}>{known ? "Your shops nearby" : "Other nearby shops"}</strong>
                 {group.map(c => <button type="button" key={c.place_id || c.name + (c.pin_key || c.address)} disabled={searching} onClick={() => startForm(c.name, c.place_types || [], c)}
                   style={{ ...buttonStyle, display: "flex", alignItems: "center", gap: 10, textAlign: "left", width: "100%" }}>
-                  <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{c.name}{(c.place_name || c.address) && <span style={{ display: "block", fontSize: 13, fontWeight: 400, color: theme.textMuted }}>{c.place_name || c.address}</span>}</span>
+                  <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{c.name}{(c.place_name || c.address) && <span style={{ display: "block", fontSize: 13, fontWeight: 400, color: theme.textMuted }}>{c.place_name || c.address}</span>}{c.known && <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: theme.textMuted }}>{c.priority >= 2 ? "Saved location" : "Familiar shop"}</span>}</span>
                   {c.distance_m != null && <span style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{c.distance_m} m</span>}
                 </button>)}
               </div>;
