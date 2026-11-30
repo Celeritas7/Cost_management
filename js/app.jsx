@@ -71,6 +71,7 @@ const ICONS = {
   pin: <><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></>,
   thumbtack: <><line x1="12" y1="17" x2="12" y2="22"/><path d="M9 2h6l-1 7 3 3v2H7v-2l3-3-1-7z"/></>,
   zap: <><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></>,
+  bike: <><circle cx="5" cy="17" r="4"/><circle cx="19" cy="17" r="4"/><path d="M5 17l5-9 4 9H5m9 0 4-10h-3m-7 1h4"/></>,
   train: <><rect x="4" y="3" width="16" height="13" rx="2"/><path d="M4 11h16"/><circle cx="8.5" cy="13.5" r=".9" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13.5" r=".9" fill="currentColor" stroke="none"/><path d="M8.5 16 6 20"/><path d="m15.5 16 2.5 4"/></>,
   crosshair: <><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></>,
   swap: <><polyline points="17 3 21 7 17 11"/><path d="M21 7H7"/><polyline points="7 21 3 17 7 13"/><path d="M3 17h14"/></>,
@@ -5632,12 +5633,12 @@ function SmartEntryView({ allExpenses, dueAdd, userId }) {
   const { theme, currency } = useTheme();
   const [seg, setSeg] = useState(() => { try { return localStorage.getItem("cm_smart_seg") || "fare"; } catch (e) { return "fare"; } });
   const pick = (s) => { setSeg(s); try { localStorage.setItem("cm_smart_seg", s); } catch (e) {} };
-  const segs = [["favourites", "star", "Favourites"], ["fare", "train", "Fare"], ["capture", "crosshair", "Capture"], ["recurring", "repeat", "Recurring"]];
+  const segs = [["favourites", "star", "Favourites"], ["fare", "train", "Fare"], ["capture", "crosshair", "Capture"], ["recurring", "repeat", "Recurring"], ["cycling", "bike", "HELLO CYCLING"]];
   return (
     <div>
       <div style={{ maxWidth: 560, margin: "0 auto 14px", display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 4, padding: 4, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, boxSizing: "border-box" }}>
         {segs.map(([id, icon, label]) => (
-          <button key={id} onClick={() => pick(id)} style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 4px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: seg === id ? theme.primaryGlow : "transparent", color: seg === id ? "#fff" : theme.textMuted }}>
+          <button type="button" key={id} aria-pressed={seg === id} onClick={() => pick(id)} style={{ gridColumn: id === "cycling" ? "1 / -1" : undefined, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 4px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: seg === id ? theme.primaryGlow : "transparent", color: seg === id ? "#fff" : theme.textMuted }}>
             <Icon name={icon} size={14}/>{label}
           </button>
         ))}
@@ -5648,9 +5649,91 @@ function SmartEntryView({ allExpenses, dueAdd, userId }) {
         <FareCalcView allExpenses={allExpenses} dueAdd={dueAdd} />
       ) : seg === "capture" ? (
         <ShopCaptureView key={userId + ":" + currency} allExpenses={allExpenses} />
+      ) : seg === "cycling" ? (
+        <HelloCyclingView key={userId + ":" + currency} />
       ) : (
         <div className="cm-fade" style={{ maxWidth: 560, margin: "0 auto" }}><QuickRecurringPanel dueAdd={dueAdd} /></div>
       )}
+    </div>
+  );
+}
+
+// A bicycle rental is a normal expense, not a railway journey. Keep the
+ // service in the shop field so route details cannot pollute the fare book.
+function helloCyclingRecord({ date, amount, from = "", to = "", duration = "" }) {
+  if (!/^\d+$/.test(String(amount)) || journeyFormError({ date, amount, has_return: false })) return null;
+  const notes = [["From", from], ["To", to], ["Duration", duration]]
+    .filter(([, value]) => value.trim()).map(([label, value]) => label + ": " + value.trim()).join(" · ");
+  return { region: "JPY", date, category: "Transportation", shop: "HELLO CYCLING",
+    amount: Number(amount), notes, expense_type: "normal", tags: "", return_date: null, return_amount: null };
+}
+
+function HelloCyclingView() {
+  const { theme, inputStyle, labelStyle, currency, fetchData } = useTheme();
+  const { insertExpense, modals } = useExpenseMutations({ onChange: fetchData });
+  const [date, setDate] = useState(ymdToday);
+  const [amount, setAmount] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [duration, setDuration] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const [message, setMessage] = useState(null);
+  const record = helloCyclingRecord({ date, amount, from, to, duration });
+  const ready = currency === "JPY" && !!record && !busy;
+  const fieldStyle = { ...inputStyle, minHeight: 44, fontSize: 16, marginTop: 5 };
+  const change = setter => e => { setter(e.target.value); setMessage(null); };
+  const save = async e => {
+    e.preventDefault();
+    if (!ready || saving.current) return;
+    saving.current = true; setBusy(true); setMessage(null);
+    try {
+      // A one-row batch uses the existing capacity- and storage-checked
+      // offline queue rather than silently accepting a failed local write.
+      const result = await insertExpense([record]);
+      if (!result.ok) {
+        setMessage({ error: true, text: result.error || "Could not save. Try again." });
+        return;
+      }
+      setMessage({ error: false, text: yen(record.amount) + (result.queued ? " saved · will sync" : " saved") });
+      setAmount(""); setDate(ymdToday()); setFrom(""); setTo(""); setDuration(""); setDetailsOpen(false);
+    } catch (error) {
+      setMessage({ error: true, text: "Could not confirm save. Check History before trying again." });
+    } finally {
+      saving.current = false; setBusy(false);
+    }
+  };
+  return (
+    <div className="cm-fade" style={{ maxWidth: 560, margin: "0 auto" }}>
+      <div style={{ background: theme.cardBg, border: "1px solid " + theme.cardBorder, borderRadius: 12, padding: 16 }}>
+        <h3 style={{ display: "flex", alignItems: "center", gap: 8, margin: "0 0 6px", color: theme.text, fontSize: 16 }}><Icon name="bike" size={20}/> HELLO CYCLING</h3>
+        <p style={{ color: theme.textMuted, fontSize: 12, margin: "0 0 14px" }}>Transportation · Bicycle rental</p>
+        {currency !== "JPY" ? <p role="status" style={{ color: theme.textMuted, fontSize: 13 }}>HELLO CYCLING expenses are recorded in Japanese yen. Switch the currency profile to JPY to add a rental.</p> :
+        <form onSubmit={save} noValidate>
+          <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0, display: "grid", gap: 12 }}>
+            <label style={labelStyle}>Expense date
+              <input aria-label="Cycling expense date" type="date" value={date} onChange={change(setDate)} style={{ ...fieldStyle, colorScheme: "dark" }}/>
+            </label>
+            <label style={labelStyle}>Actual amount paid (¥)
+              <input aria-label="Cycling amount paid" type="text" inputMode="numeric" autoComplete="off" value={amount} onChange={change(setAmount)} placeholder="Enter amount" style={fieldStyle}/>
+            </label>
+            {amount !== "" && !record && <div role="alert" style={{ fontSize: 12, color: theme.warning }}>Enter a valid date and positive whole-yen amount.</div>}
+            <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(v => !v)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, minHeight: 44, border: "1px solid " + theme.cardBorder, borderRadius: 10, padding: "10px 12px", background: theme.inputBg, color: theme.text, fontSize: 13, fontFamily: "inherit", cursor: "pointer" }}>
+              <span>Travel details (optional){!detailsOpen && (from.trim() || to.trim() || duration.trim()) ? " · entered" : ""}</span><Icon name={detailsOpen ? "chevronDown" : "chevronRight"} size={15}/>
+            </button>
+            {detailsOpen && <div style={{ display: "grid", gap: 8 }}>
+              <label style={labelStyle}>From<input aria-label="Cycling from" value={from} maxLength={200} onChange={change(setFrom)} placeholder="Starting location" style={fieldStyle}/></label>
+              <label style={labelStyle}>To<input aria-label="Cycling to" value={to} maxLength={200} onChange={change(setTo)} placeholder="Destination" style={fieldStyle}/></label>
+              <label style={labelStyle}>Rental duration<input aria-label="Cycling rental duration" value={duration} maxLength={80} onChange={change(setDuration)} placeholder="e.g. 2 hours 30 minutes" style={fieldStyle}/></label>
+              <div style={{ fontSize: 11, color: theme.textMuted }}>All travel details are optional and saved in the expense notes.</div>
+            </div>}
+            <button type="submit" disabled={!ready} style={{ width: "100%", minHeight: 46, padding: 11, border: 0, borderRadius: 10, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: "inherit", background: "linear-gradient(135deg," + theme.primary + "," + theme.accent + ")", cursor: ready ? "pointer" : "not-allowed", opacity: ready ? 1 : 0.5 }}>{busy ? "Saving…" : "Add expense" + (record ? " · " + yen(record.amount) : "")}</button>
+          </fieldset>
+        </form>}
+        {message && <p role={message.error ? "alert" : "status"} style={{ fontSize: 12, color: message.error ? theme.warning : theme.success, margin: "12px 0 0" }}>{message.text}</p>}
+      </div>
+      {modals}
     </div>
   );
 }
