@@ -166,10 +166,10 @@ test('SEC1-B offline and old worker fail closed; supported worker allows live-on
     await assert.rejects(e.open(itemA),/live connection/i);assert.equal(f.calls.length,0);
     f.setOnline(true);
     let asks=0;
-    f.setWorker({postMessage(_data,ports){asks++;ports[0].postMessage({type:'old-worker',release:'93'});}});
+    f.setWorker({postMessage(_data,ports){asks++;ports[0].postMessage({type:'old-worker',release:'94'});}});
     await assert.rejects(e.open(itemA),/updated Cost app/i);assert.equal(f.calls.length,0);assert(asks>=1);
     const gate=deferred(),portsReady=deferred();
-    const supported={postMessage(data,ports){assert.equal(data.type,'cm-reminder-network-v1');portsReady.resolve(ports[0]);gate.promise.then(()=>ports[0].postMessage({type:'cm-reminder-network-v1',release:'94'}));}};
+    const supported={postMessage(data,ports){assert.equal(data.type,'cm-reminder-network-v1');portsReady.resolve(ports[0]);gate.promise.then(()=>ports[0].postMessage({type:'cm-reminder-network-v1',release:'95'}));}};
     f.setWorker(supported);
     const opening=e.open(itemA);await portsReady.promise;
     f.ctl.accept(session(B));gate.resolve();await opening;
@@ -207,8 +207,8 @@ test('SEC1-B worker explicitly bypasses native cache for no-store; legacy native
   assert.deepEqual(calls,[['network','no-store']]);assert.equal(await cacheData.get(url).text(),'previous cached row');
   let reply;
   handlers.message({data:{type:'cm-reminder-network-v1'},ports:[{postMessage:r=>{reply=r;}}]});
-  assert.equal(reply.type,'cm-reminder-network-v1');assert.equal(reply.release,'94');
-  assert.match(html,/js\/cost-reminder-session\.js\?v=94/);
+  assert.equal(reply.type,'cm-reminder-network-v1');assert.equal(reply.release,'95');
+  assert.match(html,/js\/cost-reminder-session\.js\?v=95/);
 });
 
 // Evaluate the actual AuthGate's pre-JSX hooks and callbacks with a minimal

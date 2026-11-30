@@ -26,7 +26,7 @@
           if(error)reject(error);else resolve();
         };
         channel.port1.onmessage=e=>{
-          if(e.data?.type==='cm-reminder-network-v1'&&Number(e.data.release)>=94)finish();
+          if(e.data?.type==='cm-reminder-network-v1'&&Number(e.data.release)>=95)finish();
           else finish(workerError());
         };
         timer=root.setTimeout(()=>finish(workerError()),1200);
