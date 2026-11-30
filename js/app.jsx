@@ -5659,7 +5659,7 @@ function SmartEntryView({ allExpenses, dueAdd, userId }) {
 }
 
 // A bicycle rental is a normal expense, not a railway journey. Keep the
- // service in the shop field so route details cannot pollute the fare book.
+// service in the shop field so route details cannot pollute the fare book.
 function helloCyclingRecord({ date, amount, from = "", to = "", duration = "" }) {
   if (!/^\d+$/.test(String(amount)) || journeyFormError({ date, amount, has_return: false })) return null;
   const notes = [["From", from], ["To", to], ["Duration", duration]]
@@ -5817,7 +5817,7 @@ function FareCalcView({ allExpenses, dueAdd }) {
   const [stationLine, setStationLine] = useState("");
   const recentStations = useMemo(() => {
     const seen = new Set(), names = [];
-    [...allExpenses].filter(e => e.category === "Transportation").sort((a, b) => b.date.localeCompare(a.date)).forEach(e => {
+    [...allExpenses].filter(e => e.category === "Transportation" && e.shop !== "HELLO CYCLING").sort((a, b) => b.date.localeCompare(a.date)).forEach(e => {
       journeyStops(e.shop).forEach(name => { const key = stnKey(name); if (!seen.has(key)) { seen.add(key); names.push(name); } });
     });
     return names.slice(0, 8);
