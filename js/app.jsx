@@ -3,12 +3,13 @@ const SUPABASE_KEY = "sb_publishable_e3pDOuxIdstaC7s0a680kQ_R10TrAyv";
 // persistSession keeps you signed in across launches; autoRefreshToken
 // rotates the access token silently so a 30-day session never expires
 // mid-session. detectSessionInUrl handles the Google OAuth redirect back.
-const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+// Keep the UMD factory before the classic Babel app assigns its global client.
+const createCostClient = window.supabase.createClient.bind(window.supabase);
+const supabase = createCostClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: "pkce" },
   global: { headers: { "x-akatsuki-app": "cost" } }, // Akatsuki hub: identifies this app on every request
 });
-// Akatsuki hub: shows any due broadcast over the app (reads only the signed-in user's rows).
-if (window.AkatsukiBroadcast) window.AkatsukiBroadcast(supabase, 'cost').start();
+// SEC1-B: AuthGate owns the reminder lifetime; no module-import feed.
 // Redirect back to WHEREVER the app is being used, not a hardcoded host.
 // A fixed URL breaks PKCE: the code verifier is written to localStorage on
 // the origin that started the sign-in, so sending localhost's callback to
@@ -690,7 +691,7 @@ function enrichRow(r) {
 // ═══════════════════════════════════════════
 //  MAIN APP
 // ═══════════════════════════════════════════
-function App({ session, onSignOut }) {
+function App({ session, onSignOut, reminderScope }) {
   const [themeName, setThemeName] = useState(getStoredTheme);
   const theme = THEMES[themeName] || THEMES.midnight;
   const [currency, setCurrency] = useState(getStoredCurrency);
@@ -1406,7 +1407,7 @@ function App({ session, onSignOut }) {
   const hideFloating = isMobile && keyboardUp;
 
   return (
-    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, stopPins, favouriteAreas, favouriteAreaStatus }}>
+    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, reminderScope, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, stopPins, favouriteAreas, favouriteAreaStatus }}>
       <div style={{minHeight:"100vh",background:theme.bg,color:theme.text,fontFamily:"'Noto Sans JP', system-ui, sans-serif"}}>
         {/* Header */}
         <div style={{background:theme.headerBg,borderBottom:`1px solid ${theme.cardBorder}`,padding:"calc(14px + env(safe-area-inset-top, 0px)) 16px 14px"}}>
@@ -7409,18 +7410,18 @@ function RecurringForm({ initial, saving, onSave, onCancel, onDelete }) {
 //  RECURRING VIEW (templates — CRUD only)
 // ═══════════════════════════════════════════
 function RecurringView() {
-  const { theme, supabase, getCatIcon, getCatColor, currency } = useTheme();
+  const { theme, supabase, getCatIcon, getCatColor, currency, reminderScope } = useTheme();
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
-  const taskPanel=useRef(null);
-  useEffect(()=>()=>{taskPanel.current?.unmount();},[]);
+  // The handler captures this view and its account epoch, not the next render's ref.
+  const reminderEditor=useMemo(()=>reminderScope?.createEditor()||null,[reminderScope]);
+  useEffect(()=>()=>{reminderEditor?.dispose();},[reminderEditor]);
   const openTaskReminder=async(item)=>{
-    try{
-      if(!window.AkatsukiBroadcastPanel)throw new Error('Reminder editor did not load. Reopen online.');
-      if(!taskPanel.current)taskPanel.current=window.AkatsukiBroadcastPanel(supabase,{app:'cost',hideLauncher:true}).mount();
-      await taskPanel.current.openTask({sourceTaskId:'recurring:'+item.id,title:('Review expense: '+item.name).slice(0,120),type:'check',category:'expenses',url:location.origin+location.pathname,body:'Review this recurring expense in Cost. Completing the reminder does not create an expense entry.'});
-    }catch(e){setToast(e.message||String(e));}
+    if(!reminderEditor){setToast('Reminder session unavailable. Reopen online.');return;}
+    if(!reminderEditor.current())return;
+    try{await reminderEditor.open(item);}
+    catch(e){if(reminderEditor.current())setToast(e.message||String(e));}
   };
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -9380,68 +9381,115 @@ function AuthGate() {
   const [session, setSession] = useState(null);
   const [ready, setReady] = useState(false);
   const [authNote, setAuthNote] = useState("");
+  const [reminderScope, setReminderScope] = useState(null);
+  const authControl=useRef(null);
 
   useEffect(() => {
-    let alive = true;
-    // If a ?code= survived the load, detectSessionInUrl could not redeem it
-    // (usually a cross-origin start, or a stale/replayed code). Surface it
-    // rather than leaving the user on a silent empty app, and strip the
-    // parameter so a reload does not retry the same dead code forever.
-    const params = new URLSearchParams(window.location.search);
-    const strayCode = params.get("code");
-    const oauthErr = params.get("error_description") || params.get("error");
-    // A session older than SESSION_MAX_DAYS is force-expired locally.
-    // Supabase itself keeps refreshing indefinitely, so without this the
-    // "re-ask after 30 days" choice would never actually happen.
-    const tooOld = () => {
-      const t = Number(localStorage.getItem(SIGNED_IN_AT) || 0);
-      return t > 0 && Date.now() - t > SESSION_MAX_DAYS * 86400000;
+    let alive=true, revision=0, logoutBusy=false, logoutBlocked=false, expiryTimer=null;
+    // Optional helper: a missing or old offline asset must not block native Cost.
+    let reminders=null;
+    try{reminders=window.CostReminderSession?.create({createClient:createCostClient,url:SUPABASE_URL,key:SUPABASE_KEY})||null;}catch{}
+    const commit=s=>{
+      if(!alive)return;
+      setReminderScope(reminders?.accept(s||null)||null);
+      setSession(s||null);setReady(true);
     };
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (!alive) return;
-      if (strayCode && !data.session) {
-        // one explicit attempt, so a same-origin reload still works
-        const { error } = await supabase.auth.exchangeCodeForSession(strayCode);
-        window.history.replaceState({}, "", authRedirect());
-        if (!error) {
-          const { data: d2 } = await supabase.auth.getSession();
-          if (alive && d2.session) { localStorage.setItem(SIGNED_IN_AT, String(Date.now())); setSession(d2.session); setReady(true); return; }
-        }
-        if (alive) { setAuthNote("That sign-in link could not be completed. Start the sign-in from this same address and try again."); setSession(null); setReady(true); return; }
-      }
-      if (strayCode || oauthErr) window.history.replaceState({}, "", authRedirect());
-      if (oauthErr) setAuthNote(String(oauthErr));
-      if (data.session && tooOld()) {
-        await supabase.auth.signOut();
+    const params=new URLSearchParams(window.location.search);
+    const strayCode=params.get("code"),oauthErr=params.get("error_description")||params.get("error");
+    const cleanUrl=()=>{if(strayCode||oauthErr)window.history.replaceState({}, "", authRedirect());};
+    const tooOld=()=>{
+      const t=Number(localStorage.getItem(SIGNED_IN_AT)||0);
+      return t>0&&Date.now()-t>SESSION_MAX_DAYS*86400000;
+    };
+    const stopLocation=()=>{
+      if(window.cm&&window.cm.hubLoc){window.cm.hubLoc.stop();window.cm.hubLoc=null;}
+    };
+    const signOutNow=async(note="")=>{
+      if(!alive||logoutBusy)return;
+      logoutBusy=true;logoutBlocked=true;++revision;clearTimeout(expiryTimer);
+      // Retire synchronously before the Auth request; preserve all native
+      // cached data and pending queues. An uncertain logout stays closed.
+      commit(null);stopLocation();
+      try{
+        const result=await supabase.auth.signOut();
+        if(result?.error)throw result.error;
         localStorage.removeItem(SIGNED_IN_AT);
-        setSession(null);
-      } else {
-        if (data.session && !localStorage.getItem(SIGNED_IN_AT)) localStorage.setItem(SIGNED_IN_AT, String(Date.now()));
-        setSession(data.session || null);
+        if(alive){logoutBlocked=false;setAuthNote(note);}
+      }catch{
+        if(alive)setAuthNote("Sign-out could not be confirmed. Reminders are closed. Reload to verify your session.");
+      }finally{logoutBusy=false;}
+    };
+    authControl.current={signOut:signOutNow};
+    const apply=s=>{
+      if(!alive||logoutBlocked)return;
+      if(s&&tooOld()){
+        commit(null);
+        const expected=revision;clearTimeout(expiryTimer);
+        // Never await an Auth operation from inside the Auth callback.
+        expiryTimer=setTimeout(()=>{if(alive&&revision===expected)void signOutNow();},0);
+        return;
       }
-      setReady(true);
+      if(s&&!localStorage.getItem(SIGNED_IN_AT))localStorage.setItem(SIGNED_IN_AT,String(Date.now()));
+      commit(s||null);
+    };
+    // Subscribe first. A later Auth event outranks an older initial session
+    // or OAuth exchange response; same-owner refresh preserves the scope.
+    const initialRevision=revision;
+    const {data:sub}=supabase.auth.onAuthStateChange((event,s)=>{
+      if(!alive)return;
+      if(logoutBusy)return;
+      if(logoutBlocked){
+        if(event==="SIGNED_OUT"){logoutBlocked=false;++revision;localStorage.removeItem(SIGNED_IN_AT);commit(null);stopLocation();}
+        return;
+      }
+      // An empty initial session with a stray PKCE code still needs the
+      // original explicit exchange/recovery path below.
+      if(event==="INITIAL_SESSION"&&!s&&strayCode)return;
+      ++revision;clearTimeout(expiryTimer);
+      if(event==="SIGNED_IN")localStorage.setItem(SIGNED_IN_AT,String(Date.now()));
+      if(event==="SIGNED_OUT"){localStorage.removeItem(SIGNED_IN_AT);stopLocation();}
+      if(s||oauthErr)cleanUrl();
+      if(oauthErr&&!s)setAuthNote(String(oauthErr));
+      apply(s);
     });
-    const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
-      if (!alive) return;
-      if (event === "SIGNED_IN") localStorage.setItem(SIGNED_IN_AT, String(Date.now()));
-      if (event === "SIGNED_OUT") { localStorage.removeItem(SIGNED_IN_AT); if (window.cm && window.cm.hubLoc) { window.cm.hubLoc.stop(); window.cm.hubLoc = null; } }
-      setSession(s || null);
-      setReady(true);
-    });
-    return () => { alive = false; sub.subscription.unsubscribe(); };
+    const initialCurrent=()=>alive&&!logoutBlocked&&revision===initialRevision;
+    (async()=>{
+      try{
+        const {data,error}=await supabase.auth.getSession();
+        if(!initialCurrent())return;
+        if(error)throw error;
+        if(strayCode&&!data.session){
+          const result=await supabase.auth.exchangeCodeForSession(strayCode);
+          if(!alive)return;
+          cleanUrl();
+          if(!initialCurrent())return;
+          if(!result.error){
+            const {data:d2,error:e2}=await supabase.auth.getSession();
+            if(!initialCurrent())return;
+            if(!e2&&d2.session){localStorage.setItem(SIGNED_IN_AT,String(Date.now()));apply(d2.session);return;}
+          }
+          setAuthNote("That sign-in link could not be completed. Start the sign-in from this same address and try again.");
+          commit(null);return;
+        }
+        cleanUrl();
+        if(oauthErr)setAuthNote(String(oauthErr));
+        apply(data.session||null);
+      }catch{
+        if(initialCurrent()){setAuthNote("Could not verify the sign-in session. Try again.");commit(null);}
+      }
+    })();
+    return ()=>{
+      alive=false;++revision;clearTimeout(expiryTimer);
+      reminders?.dispose();authControl.current=null;
+      sub?.subscription?.unsubscribe();
+    };
   }, []);
 
-  const signOut = async () => {
-    // Cached app data and any queued writes are intentionally left in
-    // place — this is a personal device, and wiping a queue would destroy
-    // entries that exist nowhere else.
-    await supabase.auth.signOut();
-    localStorage.removeItem(SIGNED_IN_AT);
-  };
+  const signOut=()=>authControl.current?.signOut();
 
   if (!ready) return <AuthSplash/>;
   if (!session) return <LoginScreen note={authNote}/>;
-  return <App session={session} onSignOut={signOut}/>;
+  return <App session={session} onSignOut={signOut} reminderScope={reminderScope}/>;
 }
 
 ReactDOM.createRoot(document.getElementById("root")).render(<AuthGate />);
