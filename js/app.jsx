@@ -685,7 +685,7 @@ const CAPTURE_NON_SHOPS = new Set(["taxi_stand", "library", "school", "primary_s
   "parking", "tourist_attraction"]);
 const captureMerchantType = t => CAPTURE_MERCHANT_TYPES.has(t) || t.endsWith("_store") || t.endsWith("_restaurant");
 function captureEligible(candidate) {
-  if (!candidate || !captureText(candidate.name)) return false;
+  if (!candidate || typeof candidate.name !== "string" || !captureText(candidate.name)) return false;
   if (candidate.source === "pin") return true; // only created from the filtered local pin list
   const primary = captureText(candidate.primary_type || candidate.primaryType);
   const types = [...(Array.isArray(candidate.types) ? candidate.types : []),
