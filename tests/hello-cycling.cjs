@@ -90,6 +90,16 @@ const event = {preventDefault(){}};
   assert.equal(saved.amount,1800);
   assert.equal(saved.notes,'From: Station A · To: Park B · Duration: 12 hours');
   assert.equal(saved.return_date,null);
+  // Exercise the actual fare screen's recent-station memo with both expense types.
+  const start=src.indexOf('  const recentStations = useMemo(',src.indexOf('function FareCalcView('));
+  const end=src.indexOf('  const [legs, setLegs]',start);
+  assert.ok(start>=0 && end>start);
+  const getRecent=vm.runInNewContext('(allExpenses)=>{'+src.slice(start,end)+'\nreturn recentStations;}',{
+    useMemo:fn=>fn(),
+    journeyStops:shop=>String(shop||'').split('→').map(s=>s.trim()).filter(Boolean),
+    stnKey:s=>s.toLowerCase()
+  });
+  assert.deepEqual(Array.from(getRecent([saved,{category:'Transportation',shop:'Station A → Station B',date:'2026-11-28'}])),['Station A','Station B']);
   assert.match(text(render()),/will sync/);
   assert.equal(field('Cycling amount paid').props.value,'');
   assert.ok(!nodes(render()).some(n=>n.props?.['aria-label']==='Cycling from'));
