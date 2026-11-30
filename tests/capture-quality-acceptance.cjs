@@ -9,7 +9,7 @@ const between=(a,b)=>{
   return src.slice(start,end);
 };
 const helperSource=between('function distanceMeters(','// is the local clock within')+between('const CAPTURE_BRANDS','function enrichRow(');
-const H=new Function(helperSource+'\nreturn {captureCatalogue,captureIdentity,capturePlace,captureQueryMatches,captureEligible,capturePinCandidates,rankCaptureShops,distanceMeters};')();
+const H=new Function(helperSource+'\nreturn {captureCatalogue,captureIdentity,capturePlace,captureQueryMatches,captureEligible,captureCoordinates,capturePinCandidates,rankCaptureShops,distanceMeters};')();
 const pos={lat:35,lng:139}, point=m=>({lat:35+m/111194.9266,lng:139});
 const place=(id,name,type,m,extra={})=>({place_id:id,name,types:[type],source:'google',...point(m),distance_m:m,...extra});
 const pin=(name,category,m,areaName)=>({shop:name,category,areaName,...point(m)});
