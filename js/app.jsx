@@ -5843,20 +5843,19 @@ function SmartEntryView({ allExpenses, dueAdd, userId }) {
 
 // A bicycle rental is a normal expense, not a railway journey. Keep the
 // service in the shop field so route details cannot pollute the fare book.
-function cyclingRentalTiming(startTime = "", endTime = "", nextDay = false) {
-  const valid = t => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t);
-  if ((startTime && !valid(startTime)) || (endTime && !valid(endTime))) return { error: "Choose valid rental times.", duration: "" };
-  if (!startTime || !endTime) return { error: "", duration: "" };
-  const minutes = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
-  const elapsed = minutes(endTime) - minutes(startTime) + (nextDay ? 1440 : 0);
-  if (elapsed <= 0) return { error: "End time must be after start time. Select next day for an overnight rental.", duration: "" };
-  const hours = Math.floor(elapsed / 60), remainder = elapsed % 60;
-  return { error: "", duration: [hours ? hours + " hr" : "", remainder ? remainder + " min" : ""].filter(Boolean).join(" ") };
+// Duration is a user-selected billing interval, not an inferred price or clock time.
+const CYCLING_QUICK_MINUTES = Array.from({ length: 8 }, (_, i) => (i + 1) * 15);
+const CYCLING_LONG_MINUTES = Array.from({ length: 88 }, (_, i) => 135 + i * 15);
+function cyclingDurationLabel(value) {
+  if ((typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) ||
+      !Number.isInteger(Number(value)) || Number(value) < 15 || Number(value) > 1440 || Number(value) % 15 !== 0) return "";
+  const minutes = Number(value), hours = Math.floor(minutes / 60), remainder = minutes % 60;
+  return [hours ? hours + " hr" : "", remainder ? remainder + " min" : ""].filter(Boolean).join(" ");
 }
-function helloCyclingRecord({ date, amount, from = "", to = "", duration = "", startTime = "", endTime = "", nextDay = false }) {
-  const timing = cyclingRentalTiming(startTime, endTime, nextDay);
-  if (!/^\d+$/.test(String(amount)) || journeyFormError({ date, amount, has_return: false }) || timing.error) return null;
-  const notes = [["From", from], ["To", to], ["Start time", startTime], ["End time", endTime && endTime + (startTime && nextDay ? " (next day)" : "")], ["Duration", timing.duration || duration]]
+function helloCyclingRecord({ date, amount, from = "", to = "", durationMinutes = "" }) {
+  const duration = cyclingDurationLabel(durationMinutes);
+  if (!/^\d+$/.test(String(amount)) || journeyFormError({ date, amount, has_return: false }) || (durationMinutes !== "" && !duration)) return null;
+  const notes = [["From", from], ["To", to], ["Duration", duration]]
     .filter(([, value]) => value.trim()).map(([label, value]) => label + ": " + value.trim()).join(" · ");
   return { region: "JPY", date, category: "Transportation", shop: "HELLO CYCLING",
     amount: Number(amount), notes, expense_type: "normal", tags: "", return_date: null, return_amount: null };
@@ -5869,19 +5868,17 @@ function HelloCyclingView() {
   const [amount, setAmount] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [duration, setDuration] = useState("");
-  const [startTime, setStartTime] = useState("");
-  const [endTime, setEndTime] = useState("");
-  const [nextDay, setNextDay] = useState(false);
+  const [durationMinutes, setDurationMinutes] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const [message, setMessage] = useState(null);
-  const timing = cyclingRentalTiming(startTime, endTime, nextDay);
-  const record = helloCyclingRecord({ date, amount, from, to, duration, startTime, endTime, nextDay });
+  const durationLabel = cyclingDurationLabel(durationMinutes);
+  const record = helloCyclingRecord({ date, amount, from, to, durationMinutes });
   const ready = currency === "JPY" && !!record && !busy;
   const fieldStyle = { ...inputStyle, minHeight: 44, fontSize: 16, marginTop: 5 };
   const change = setter => e => { setter(e.target.value); setMessage(null); };
+  const chooseDuration = minutes => { setDurationMinutes(minutes === "" ? "" : String(minutes)); setMessage(null); };
   const save = async e => {
     e.preventDefault();
     if (!ready || saving.current) return;
@@ -5895,8 +5892,7 @@ function HelloCyclingView() {
         return;
       }
       setMessage({ error: false, text: yen(record.amount) + (result.queued ? " saved · will sync" : " saved") });
-      setAmount(""); setDate(ymdToday()); setFrom(""); setTo(""); setDuration("");
-      setStartTime(""); setEndTime(""); setNextDay(false); setDetailsOpen(false);
+      setAmount(""); setDate(ymdToday()); setFrom(""); setTo(""); setDurationMinutes(""); setDetailsOpen(false);
     } catch (error) {
       setMessage({ error: true, text: "Could not confirm save. Check History before trying again." });
     } finally {
@@ -5914,37 +5910,38 @@ function HelloCyclingView() {
             <label style={labelStyle}>Expense date
               <input aria-label="Cycling expense date" type="date" value={date} onChange={change(setDate)} style={{ ...fieldStyle, colorScheme: "dark" }}/>
             </label>
-            <div style={{ display: "grid", gap: 8 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 10 }}>
-                <label style={{ ...labelStyle, minWidth: 0 }}>Start time (optional)
-                  <input aria-label="Cycling start time" type="time" step="60" value={startTime} onChange={change(setStartTime)} style={{ ...fieldStyle, width: "100%", minWidth: 0, boxSizing: "border-box", colorScheme: "dark" }}/>
-                </label>
-                <label style={{ ...labelStyle, minWidth: 0 }}>End time (optional)
-                  <input aria-label="Cycling end time" type="time" step="60" value={endTime} onChange={change(setEndTime)} style={{ ...fieldStyle, width: "100%", minWidth: 0, boxSizing: "border-box", colorScheme: "dark" }}/>
-                </label>
+            <div role="group" aria-label="Rental duration (optional)" style={{ display: "grid", gap: 8 }}>
+              <div style={labelStyle}>Rental duration (optional)</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4,minmax(0,1fr))", gap: 6 }}>
+                {CYCLING_QUICK_MINUTES.map(minutes => {
+                  const active = durationMinutes === String(minutes);
+                  return <button key={minutes} type="button" data-duration-minutes={minutes} aria-pressed={active} onClick={() => chooseDuration(minutes)}
+                    style={{ minHeight: 44, padding: "6px 3px", border: "1px solid " + (active ? theme.primary : theme.cardBorder), borderRadius: 8, background: active ? theme.primary : theme.inputBg, color: active ? "#fff" : theme.text, fontSize: 12, fontWeight: active ? 700 : 500, fontFamily: "inherit", cursor: "pointer", minWidth: 0, overflowWrap: "anywhere" }}>
+                    {cyclingDurationLabel(minutes)}
+                  </button>;
+                })}
               </div>
-              {(startTime || endTime) && <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", justifyContent: "space-between" }}>
-                {startTime && endTime && <label style={{ color: theme.text, fontSize: 12, display: "flex", alignItems: "center", gap: 6, minHeight: 36 }}>
-                  <input aria-label="Cycling ends next day" type="checkbox" checked={nextDay} onChange={e => { setNextDay(e.target.checked); setMessage(null); }}/> Ends next day
-                </label>}
-                <button type="button" onClick={() => { setStartTime(""); setEndTime(""); setNextDay(false); setMessage(null); }} style={{ border: 0, background: "transparent", color: theme.textMuted, fontSize: 12, minHeight: 36, cursor: "pointer", fontFamily: "inherit" }}>Clear times</button>
-              </div>}
-              {timing.error ? <div role="alert" style={{ color: theme.warning, fontSize: 12 }}>{timing.error}</div> : timing.duration ? <div role="status" style={{ display: "flex", justifyContent: "space-between", gap: 8, color: theme.text, background: theme.inputBg, padding: "10px 12px", borderRadius: 8, fontSize: 13 }}>
-                <span>Calculated rental duration</span><strong>{timing.duration}</strong>
-              </div> : <div style={{ color: theme.textMuted, fontSize: 11 }}>Choose both times to calculate the rental duration.</div>}
+              <select aria-label="Cycling longer duration" value={Number(durationMinutes) > 120 ? durationMinutes : ""} onChange={e => chooseDuration(e.target.value)}
+                style={{ ...fieldStyle, marginTop: 0, width: "100%", colorScheme: "dark" }}>
+                <option value="">Longer duration (over 2 hr)</option>
+                {CYCLING_LONG_MINUTES.map(minutes => <option key={minutes} value={String(minutes)}>{cyclingDurationLabel(minutes)}</option>)}
+              </select>
+              {durationLabel ? <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, color: theme.text, fontSize: 13 }}>
+                <span role="status">Selected: <strong>{durationLabel}</strong></span>
+                <button type="button" onClick={() => chooseDuration("")} style={{ minHeight: 36, padding: "4px 8px", border: 0, background: "transparent", color: theme.textMuted, fontSize: 12, fontFamily: "inherit", cursor: "pointer" }}>Clear duration</button>
+              </div> : <div style={{ color: theme.textMuted, fontSize: 11 }}>Choose the rental duration in 15-minute increments, or leave it blank.</div>}
             </div>
             <label style={labelStyle}>Actual amount paid (¥)
               <input aria-label="Cycling amount paid" type="text" inputMode="numeric" autoComplete="off" value={amount} onChange={change(setAmount)} placeholder="Enter amount" style={fieldStyle}/>
             </label>
-            {amount !== "" && !record && !timing.error && <div role="alert" style={{ fontSize: 12, color: theme.warning }}>Enter a valid date and positive whole-yen amount.</div>}
+            {amount !== "" && !record && <div role="alert" style={{ fontSize: 12, color: theme.warning }}>Enter a valid date, positive whole-yen amount and valid optional duration.</div>}
             <button type="button" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(v => !v)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, minHeight: 44, border: "1px solid " + theme.cardBorder, borderRadius: 10, padding: "10px 12px", background: theme.inputBg, color: theme.text, fontSize: 13, fontFamily: "inherit", cursor: "pointer" }}>
-              <span>Travel details (optional){!detailsOpen && (from.trim() || to.trim() || (!timing.duration && duration.trim())) ? " · entered" : ""}</span><Icon name={detailsOpen ? "chevronDown" : "chevronRight"} size={15}/>
+              <span>Travel details (optional){!detailsOpen && (from.trim() || to.trim()) ? " · entered" : ""}</span><Icon name={detailsOpen ? "chevronDown" : "chevronRight"} size={15}/>
             </button>
             {detailsOpen && <div style={{ display: "grid", gap: 8 }}>
               <label style={labelStyle}>From<input aria-label="Cycling from" value={from} maxLength={200} onChange={change(setFrom)} placeholder="Starting location" style={fieldStyle}/></label>
               <label style={labelStyle}>To<input aria-label="Cycling to" value={to} maxLength={200} onChange={change(setTo)} placeholder="Destination" style={fieldStyle}/></label>
-              {!timing.duration && <label style={labelStyle}>Rental duration (manual, optional)<input aria-label="Cycling rental duration" value={duration} maxLength={80} onChange={change(setDuration)} placeholder="e.g. 2 hours 30 minutes" style={fieldStyle}/></label>}
-              <div style={{ fontSize: 11, color: theme.textMuted }}>All travel details are optional and saved in the expense notes.</div>
+              <div style={{ fontSize: 11, color: theme.textMuted }}>Locations and the selected rental duration are optional and saved in the expense notes.</div>
             </div>}
             <button type="submit" disabled={!ready} style={{ width: "100%", minHeight: 46, padding: 11, border: 0, borderRadius: 10, color: "#fff", fontSize: 14, fontWeight: 700, fontFamily: "inherit", background: "linear-gradient(135deg," + theme.primary + "," + theme.accent + ")", cursor: ready ? "pointer" : "not-allowed", opacity: ready ? 1 : 0.5 }}>{busy ? "Saving…" : "Add expense" + (record ? " · " + yen(record.amount) : "")}</button>
           </fieldset>
