@@ -8,10 +8,10 @@ const helpers = source.slice(source.indexOf('function expenseShopLabel'), source
 const capture = source.slice(source.indexOf('function ShopCaptureView'), source.indexOf('function TransactionsView'));
 const mutations = source.slice(source.indexOf('function useExpenseMutations'), source.indexOf('function useExpenseMutations') + 12000);
 const context = { console: { log() {}, warn() {} }, Number, Set };
-vm.createContext(context); vm.runInContext(helpers, context);
+vm.createContext(context); vm.runInContext(source.slice(source.indexOf('function distanceMeters('), source.indexOf('// is the local clock within')) + '\n' + helpers, context);
 const {capturePlace, expenseShopLabel} = context;
 const history = [{shop:'FamilyMart', category:'Food'}];
-const candidate = {name:'FamilyMart Ageo East Exit', place_id:'branch-a', address:'1-2 Ageo'};
+const candidate = {name:'FamilyMart Ageo East Exit', place_id:'branch-a', address:'1-2 Ageo', types:['convenience_store'], lat:1.0001, lng:1, distance_m:11};
 assert.equal(expenseShopLabel(capturePlace(candidate, history)), 'FamilyMart · Ageo East Exit');
 assert.equal(capturePlace({name:'ファミリーマート上尾駅東口店'}, history).shop, 'FamilyMart');
 assert.equal(capturePlace({name:'FamilyMart', address:'1-2 Ageo'}, history).place_name, '1-2 Ageo');
@@ -29,7 +29,7 @@ Object.assign(context, {
   useExpenseMutations:()=>({insertExpense:async row=>{writes.push(row);return resolveSave ? new Promise(r=>resolveSave=r) : outcome;},modals:null}),
   inferCategory:()=>({category:'Food',step:1}),CASCADE_LABELS:{1:'history'},ymdToday:()=> '2026-11-11',CUR:{symbol:'¥'},Icon:()=>null,
   hubPlacesNearby:async()=>({http:200,res:{status:'fetched',candidates:[candidate]}}),
-  navigator:{geolocation:{getCurrentPosition:fn=>fn({coords:{latitude:1,longitude:1}})}}
+  navigator:{onLine:true,geolocation:{getCurrentPosition:fn=>fn({coords:{latitude:1,longitude:1}})}}
 });
 vm.runInContext(babel.babelTransform(capture,'capture.jsx',false,[],[]).code,context);
 const render=()=>{cursor=0;return context.ShopCaptureView({allExpenses:history});};
@@ -56,8 +56,8 @@ function amount(value){find(n=>n.type==='input'&&n.props.type==='number').props.
  context.hubPlacesNearby=async body=>{
    lookups.push(body);
    return {http:200,res:{status:'fetched',candidates:[
-     {name:'Bookshop',types:['book_store'],distance_m:10,place_id:'book'},
-     {name:'ダイソー 武蔵浦和店',types:['discount_store'],distance_m:40,place_id:'daiso-east',address:'Live Tower'}
+     {name:'Bookshop',types:['book_store'],lat:1.00009,lng:1,distance_m:10,place_id:'book'},
+     {name:'ダイソー 武蔵浦和店',types:['discount_store'],lat:1.00036,lng:1,distance_m:40,place_id:'daiso-east',address:'Live Tower'}
    ]}};
  };
  const submit=async(query)=>{

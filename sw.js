@@ -1,14 +1,14 @@
-const RELEASE = '94';
+const RELEASE = '95';
 const SHELL = 'cm-shell-v' + RELEASE;
 const DATA = 'cm-data-v1';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
   './js/app.jsx', './js/app-loader.js', './js/sw-register.js', './js/akatsuki-client.js',
-  './js/akatsuki-location.js', './js/cost-adapter.js', './icons/icon-192.png', './icons/icon-512.png',
+  './js/akatsuki-location.js', './js/cost-adapter.js', './js/cost-reminder-session.js', './icons/icon-192.png', './icons/icon-512.png',
   './icons/icon-maskable-192.png', './icons/icon-maskable-512.png', './icons/icon.svg',
   './icons/icon-maskable.svg', './icons/favicon-32.png', './icons/apple-touch-icon.png'
 ];
-const releaseScripts = new Set(['js/app.jsx', 'js/app-loader.js', 'js/sw-register.js']
+const releaseScripts = new Set(['js/app.jsx', 'js/app-loader.js', 'js/sw-register.js', 'js/cost-reminder-session.js']
   .map(path => new URL(path, self.registration.scope).href));
 const externalAsset = url => /(^|\.)(jsdelivr\.net|unpkg\.com|gstatic\.com|googleapis\.com)$/.test(url.hostname);
 
@@ -43,12 +43,23 @@ self.addEventListener('activate', event => {
   })());
 });
 
+// SEC1-B: an older worker must not satisfy a reminder read from the native
+// offline REST cache. A version-capability handshake is local to this device.
+self.addEventListener('message', event => {
+  if (event.data?.type === 'cm-reminder-network-v1' && event.ports?.[0]) {
+    event.ports[0].postMessage({ type: 'cm-reminder-network-v1', release: RELEASE });
+  }
+});
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
   if (url.hostname.endsWith('supabase.co') && url.pathname.startsWith('/rest/')) {
+    // The scoped reminder client explicitly requests live reads. Never put
+    // them into, or retrieve them from, the native expense data cache.
+    if (req.cache === 'no-store') { event.respondWith(fetch(req)); return; }
     event.respondWith((async () => {
       const cache = await caches.open(DATA);
       try {
