@@ -1682,10 +1682,13 @@ async function writeThrough(w) {
   const many = w.op === "insert" && Array.isArray(w.row) ? w.row : null;
   const queueIt = () => {
     if (syncOff) return { ok: false, error: "Offline — this can't be saved until you're back online" };
-    if (many) {
+    // Single expense inserts need the same storage and capacity guarantees as
+    // multi-day batches. Keep the online insert shape and other tables unchanged.
+    const expenseRows = many || (w.op === "insert" && w.table === "cost_management_expenses" ? [w.row] : null);
+    if (expenseRows) {
       const existing = getOutbox();
-      if (existing.length + many.length > OUTBOX_CAP) return { ok: false, error: "Sync pending entries before adding this batch." };
-      const items = many.map(row => queuedItem({ table: w.table, op: "insert", row, tempId: newTempId() }));
+      if (existing.length + expenseRows.length > OUTBOX_CAP) return { ok: false, error: "Sync pending entries before adding expenses." };
+      const items = expenseRows.map(row => queuedItem({ table: w.table, op: "insert", row, tempId: newTempId() }));
       if (!writeOutbox([...existing, ...items])) return { ok: false, error: "Device storage is full. Connect and try saving again." };
       if (navigator.onLine) setTimeout(drainOutbox, 0);
     }
@@ -5997,7 +6000,7 @@ function FareCalcView({ allExpenses, dueAdd }) {
     }
     const out = hasPaidFare ? [{ route, amount: oneWay, source: "paid" }] : legs.map((r, i) => ({ from: legPairs[i][0], to: legPairs[i][1], amount: amounts[i], source: r && !r.error ? r.source : "manual", km: r && !r.error ? r.distance_km : null }));
     const back = round ? [{ route: reverseJourney(route), amount: returnFare, source: "confirmed" }] : [];
-    if (res.ok) setCard({ route, purpose: purpose.trim(), legs: !hasPaidFare && useDirect ? [{from: clean[0], to: clean[clean.length - 1], amount: oneWay, source: "confirmed"}] : out, back, hasPaidFare, oneWay, total: total * dates.length, dates, round, returnDates, returnFare });
+    if (res.ok) setCard({ route, purpose: purpose.trim(), legs: !hasPaidFare && useDirect ? [{from: clean[0], to: clean[clean.length - 1], amount: oneWay, source: "confirmed"}] : out, back, hasPaidFare, oneWay, total: total * dates.length, dates, round, returnDates, returnFare, queued: !!res.queued });
     } finally { savingTripRef.current = false; setSavingTrip(false); }
   };
   const startNew = () => { setCard(null); setDates(null); setCalendarMode(null); setPurpose(""); setStops(["", ""]); setRound(false); setReturnDates({}); setReturnFareInput(""); reset(); };
@@ -6038,6 +6041,7 @@ function FareCalcView({ allExpenses, dueAdd }) {
           </div>
         </div>
         <div style={{ fontSize: 11.5, color: theme.success, fontWeight: 600, marginTop: 10 }}>✓ {card.dates.length === 1 ? "Added to expenses as one Transportation entry" : `Added ${card.dates.length} Transportation entries`}</div>
+        {card.queued && <div role="status" style={{ fontSize: 12, color: theme.textMuted, marginTop: 5 }}>Saved on this device · pending sync</div>}
         {bookMsg && bookMsg.kind === "ok" && <div style={{ fontSize: 11, color: theme.textDim, marginTop: 4 }}>Fare book updated — these legs autofill next time.</div>}
         {bookMsg && bookMsg.kind === "error" && (
           <div style={{ marginTop: 8, borderRadius: 9, background: theme.danger + "14", border: `1px solid ${theme.danger}44`, padding: "9px 11px" }}>
