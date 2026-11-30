@@ -66,7 +66,9 @@ async function main(){
   // Damaged or inaccessible local storage is not permission to replace the queue.
   f=fixture();f.store.set(KEY,'{broken');
   assert.equal((await f.writeThrough(add)).ok,false);assert.equal(f.enqueue(stop),null);
-  assert.equal(f.store.get(KEY),'{broken');f.nav.onLine=true;
+  assert.equal(f.store.get(KEY),'{broken');
+  f.store.set(KEY,'[null]');assert.equal((await f.writeThrough(add)).ok,false);
+  assert.equal(f.store.get(KEY),'[null]');f.nav.onLine=true;
   assert.equal((await f.writeThrough(add)).ok,false);await f.syncNow();assert.equal(f.calls.length,0);
   f=fixture();f.readFail(true);assert.equal((await f.writeThrough(update)).ok,false);
   assert.equal((await f.insertExpenseWithId(row)).ok,false);
@@ -74,25 +76,32 @@ async function main(){
   // dependent edits/deletes must not be sent using an unresolved temporary id.
   f=fixture();const id=(await f.insertExpenseWithId(row)).id;
   await f.writeThrough({...update,match:{id}});
-  await f.writeThrough({...del,match:{id}});
   f.nav.onLine=true;f.reject({message:'invalid amount'});await f.drainOutbox();
-  assert.equal(f.calls.length,1);assert.equal(f.getOutbox().length,3);
+  assert.equal(f.calls.length,1);assert.equal(f.getOutbox().length,2);
   assert.equal(f.getOutbox()[0].blocked,true);assert.equal(f.getOutbox()[0].err,'invalid amount');
   assert.deepEqual(f.getOutbox()[0].row,row);
   const reload=fixture(f.store);reload.nav.onLine=true;reload.reject({message:'invalid amount'});
   await reload.drainOutbox();assert.equal(reload.calls.length,0);
   for(let i=0;i<3;i++)await reload.drainOutbox(true);
-  assert.equal(reload.getOutbox().length,3);assert.equal(reload.getOutbox()[0].tries,4);
+  assert.equal(reload.getOutbox().length,2);assert.equal(reload.getOutbox()[0].tries,4);
   assert.equal(reload.calls.length,3);assert.equal(reload.getOutbox()[1].match.id,id);
+  const newest={...update,match:{id},row:{amount:510}};
   reload.writeFail(true);
-  assert.equal((await reload.writeThrough({...update,match:{id}})).ok,false);
+  assert.equal((await reload.writeThrough(newest)).ok,false);
   assert.equal(reload.getOutbox()[0].row.amount,row.amount);
   reload.writeFail(false);
-  assert.equal((await reload.writeThrough({...update,match:{id}})).queued,true);
-  assert.equal(reload.getOutbox()[0].row.amount,320);assert.equal(reload.getOutbox()[0].tempId,id);
+  assert.equal((await reload.writeThrough(newest)).queued,true);
+  assert.equal(reload.getOutbox()[0].row.amount,510);assert.equal(reload.getOutbox()[0].tempId,id);
   assert.equal(reload.getOutbox().length,3);
+  assert.equal(reload.overlayExpenses([])[0].amount,510);
+  assert.equal(reload.getOutbox()[1].row.amount,320);
+  assert.equal(reload.getOutbox()[2].row.amount,510);
+  await reload.writeThrough({...del,match:{id}});
+  assert.equal((await reload.writeThrough(newest)).ok,false);
+  assert.equal(reload.getOutbox().length,4);
   reload.reject(null);await reload.drainOutbox(true);
-  assert.deepEqual(reload.calls.slice(-3).map(x=>x.op),['insert','update','delete']);
+  assert.deepEqual(reload.calls.slice(-4).map(x=>x.op),['insert','update','update','delete']);
+  assert.equal(reload.calls.at(-2).payload.amount,510);
   assert.equal(reload.calls.at(-1).match.id,42);assert.equal(reload.calls.at(-2).match.id,42);
   assert.equal(reload.getOutbox().length,0);
   // Network failure retains original order and has no permanent rejection flag.

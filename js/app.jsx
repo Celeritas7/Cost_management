@@ -950,13 +950,15 @@ function App({ session, onSignOut, reminderScope }) {
 
   useEffect(() => { fetchData(); }, [fetchData]);
   // Outbox moves → re-lay queued expenses now; once some have synced, refetch for real ids.
-  const expOpsRef = useRef(-1), refetchTimer = useRef(null);
+  const expOpsRef = useRef(null), refetchTimer = useRef(null);
   useEffect(() => {
     const h = () => {
-      const n = getOutbox().filter((o) => o.table === "cost_management_expenses").length;
-      const prev = expOpsRef.current; expOpsRef.current = n;
+      const ops = getOutbox().filter(o => o.table === "cost_management_expenses");
+      const n = ops.length, signature = JSON.stringify(ops), prev = expOpsRef.current;
+      if (prev && prev.signature === signature) return;
+      expOpsRef.current = { n, signature };
       applyExpenses();
-      if (prev > n && navigator.onLine) { clearTimeout(refetchTimer.current); refetchTimer.current = setTimeout(fetchData, 600); }
+      if (prev && prev.n > n && navigator.onLine) { clearTimeout(refetchTimer.current); refetchTimer.current = setTimeout(fetchData, 600); }
     };
     h(); window.addEventListener(OUTBOX_EVT, h);
     return () => { window.removeEventListener(OUTBOX_EVT, h); clearTimeout(refetchTimer.current); };
@@ -1624,7 +1626,7 @@ function App({ session, onSignOut, reminderScope }) {
           <div style={{ position: "fixed", bottom: (isMobile ? 84 : 18) + ((sukkiriPending.length > 0 && !reqReminderHidden && view !== "sukkiri" && view !== "add") ? 56 : 0) + ((openStops.length > 0 && !stopsOpen) ? 56 : 0), left: "50%", transform: "translateX(-50%)", zIndex: 82, display: "flex", alignItems: "center", gap: 10, background: theme.headerBg, border: `1px solid ${outbox.online ? theme.cardBorder : "rgba(239,68,68,0.45)"}`, borderRadius: 14, padding: "9px 13px", boxShadow: "0 8px 30px rgba(0,0,0,0.45)", maxWidth: "92vw" }}>
             <span style={{ width: 8, height: 8, borderRadius: 4, background: outbox.online ? theme.warning : theme.danger, flexShrink: 0 }}/>
             <span role={outbox.blocked || outbox.problem ? "alert" : "status"} style={{ fontSize: 12, color: "#fff", overflowWrap: "anywhere" }}>
-              {outbox.problem || (outbox.blocked ? `Sync paused · ${outbox.pending} retained · ${String(outbox.blocked.err || "Rejected write").slice(0, 140)}` : !outbox.online ? (outbox.pending > 0 ? `Offline · ${outbox.pending} waiting to sync` : "Offline · saving on this device") : `${outbox.pending} waiting to sync`)}
+              {outbox.problem || (outbox.blocked ? `Sync paused · ${outbox.pending} retained · ${outbox.blocked.table === "cost_management_expenses" ? (outbox.blocked.op === "insert" ? [outbox.blocked.row?.shop, outbox.blocked.row?.date].filter(Boolean).join(" · ") || "Expense insert" : "Expense " + outbox.blocked.op) + " · " : ""}${String(outbox.blocked.err || "Rejected write").slice(0, 100)}` : !outbox.online ? (outbox.pending > 0 ? `Offline · ${outbox.pending} waiting to sync` : "Offline · saving on this device") : `${outbox.pending} waiting to sync`)}
             </span>
             {outbox.online && <button onClick={() => syncNow(true)} style={{ border: "none", borderRadius: 8, background: theme.primary, color: "#fff", fontSize: 11.5, fontWeight: 700, padding: "5px 11px", cursor: "pointer", fontFamily: "inherit" }}>{outbox.blocked || outbox.problem ? "Retry sync" : "Sync now"}</button>}
           </div>
@@ -1692,7 +1694,7 @@ const readOutbox = () => {
     const raw = localStorage.getItem(OUTBOX_KEY);
     if (raw == null) return [];
     const list = JSON.parse(raw);
-    return Array.isArray(list) ? list : null;
+    return Array.isArray(list) && list.every(o => o && typeof o.qid === "string" && typeof o.table === "string" && typeof o.op === "string") ? list : null;
   } catch (e) { return null; }
 };
 const getOutbox = () => readOutbox() || [];
@@ -1831,8 +1833,18 @@ async function writeThrough(w) {
       const head = list && list[0];
       if (head && head.blocked && head.table === w.table && head.op === "insert" && head.tempId === w.match.id) {
         const repaired = { ...head, row: { ...head.row, ...w.row } };
+        const rest = list.slice(1);
+        // A later pending delete means this entry is already scheduled for
+        // removal. Don't claim that editing it succeeded.
+        if (rest.some(o => o.table === w.table && o.op === "delete" && o.match && String(o.match.id) === w.match.id))
+          return { ok: false, error: "This pending expense is already scheduled for deletion." };
+        // Correct the insert so it can sync, but keep a newer user edit at the
+        // tail if an older pending update might otherwise overwrite it.
+        const needsFollowUp = rest.some(o => o.table === w.table && o.op === "update" && (!o.match || o.match.id == null || String(o.match.id) === w.match.id));
+        if (needsFollowUp && list.length >= OUTBOX_CAP) return { ok: false, error: OUTBOX_FULL_ERROR };
+        const next = [repaired, ...rest, ...(needsFollowUp ? [queuedItem(w)] : [])];
         // Keep the rejection marker until the user explicitly retries sync.
-        if (!writeOutbox([repaired, ...list.slice(1)])) return { ok: false, error: OUTBOX_WRITE_ERROR };
+        if (!writeOutbox(next)) return { ok: false, error: OUTBOX_WRITE_ERROR };
         return { ok: true, queued: true };
       }
     }
