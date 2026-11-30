@@ -207,8 +207,8 @@ test('SEC1-B worker explicitly bypasses native cache for no-store; legacy native
   assert.deepEqual(calls,[['network','no-store']]);assert.equal(await cacheData.get(url).text(),'previous cached row');
   let reply;
   handlers.message({data:{type:'cm-reminder-network-v1'},ports:[{postMessage:r=>{reply=r;}}]});
-  assert.equal(reply.type,'cm-reminder-network-v1');assert.equal(reply.release,'95');
-  assert.match(html,/js\/cost-reminder-session\.js\?v=95/);
+  assert.equal(reply.type,'cm-reminder-network-v1');assert.equal(reply.release,'96');
+  assert.match(html,/js\/cost-reminder-session\.js\?v=96/);
 });
 
 // Evaluate the actual AuthGate's pre-JSX hooks and callbacks with a minimal

@@ -950,13 +950,15 @@ function App({ session, onSignOut, reminderScope }) {
 
   useEffect(() => { fetchData(); }, [fetchData]);
   // Outbox moves → re-lay queued expenses now; once some have synced, refetch for real ids.
-  const expOpsRef = useRef(-1), refetchTimer = useRef(null);
+  const expOpsRef = useRef(null), refetchTimer = useRef(null);
   useEffect(() => {
     const h = () => {
-      const n = getOutbox().filter((o) => o.table === "cost_management_expenses").length;
-      const prev = expOpsRef.current; if (n === prev) return; expOpsRef.current = n;
+      const ops = getOutbox().filter(o => o.table === "cost_management_expenses");
+      const n = ops.length, signature = JSON.stringify(ops), prev = expOpsRef.current;
+      if (prev && prev.signature === signature) return;
+      expOpsRef.current = { n, signature };
       applyExpenses();
-      if (prev > n && navigator.onLine) { clearTimeout(refetchTimer.current); refetchTimer.current = setTimeout(fetchData, 600); }
+      if (prev && prev.n > n && navigator.onLine) { clearTimeout(refetchTimer.current); refetchTimer.current = setTimeout(fetchData, 600); }
     };
     h(); window.addEventListener(OUTBOX_EVT, h);
     return () => { window.removeEventListener(OUTBOX_EVT, h); clearTimeout(refetchTimer.current); };
@@ -1345,14 +1347,12 @@ function App({ session, onSignOut, reminderScope }) {
   const logStop = async (s, { shop, category, amount }) => {
     if (!shop || !(Number(amount) > 0)) return { ok: false };
     const record = { region: s.region || currency, date: ymdLocal(new Date(s.startedAt)), category: category || "Other", shop, amount: Number(amount), notes: "", expense_type: "normal", tags: "" };
-    // Offline (or the request dies mid-flight): queue the expense and mark the stop
-    // logged anyway, so filling in a basement konbini isn't lost work.
-    const queueIt = () => { enqueue({ table: "cost_management_expenses", op: "insert", row: record }); updateStop(s.id, { status: "logged", loggedAt: Date.now() }); flashDue(`Saved ${shop} · will sync`); return { ok: true }; };
-    if (!navigator.onLine && !syncOff) return queueIt();
-    const { error } = await supabase.from("cost_management_expenses").insert(record);
-    if (error) { if (!syncOff && netError(error.message)) return queueIt(); return { ok: false, msg: error.message }; }
+    const res = await writeThrough({ table: "cost_management_expenses", op: "insert", row: record });
+    if (!res.ok) return { ok: false, msg: res.error };
     updateStop(s.id, { status: "logged", loggedAt: Date.now() });
-    await fetchData(); flashDue(`Added ${shop}`); return { ok: true };
+    if (!res.queued) await fetchData();
+    flashDue(res.queued ? `Saved ${shop} · will sync` : `Added ${shop}`);
+    return { ok: true };
   };
   const dismissStop = (s) => { updateStop(s.id, { status: "dismissed" }); vibrate(8); };
   const blockStop = (s) => { addStopBlock(s, s.place || s.near || null); updateStop(s.id, { status: "dismissed", blocked: true }); vibrate(8); };
@@ -1622,11 +1622,13 @@ function App({ session, onSignOut, reminderScope }) {
         )}
 
         {/* Offline / unsent-work badge — above the stops pill, which sits above the requests reminder */}
-        {!hideFloating && (outbox.pending > 0 || !outbox.online) && (
+        {!hideFloating && (outbox.pending > 0 || outbox.problem || !outbox.online) && (
           <div style={{ position: "fixed", bottom: (isMobile ? 84 : 18) + ((sukkiriPending.length > 0 && !reqReminderHidden && view !== "sukkiri" && view !== "add") ? 56 : 0) + ((openStops.length > 0 && !stopsOpen) ? 56 : 0), left: "50%", transform: "translateX(-50%)", zIndex: 82, display: "flex", alignItems: "center", gap: 10, background: theme.headerBg, border: `1px solid ${outbox.online ? theme.cardBorder : "rgba(239,68,68,0.45)"}`, borderRadius: 14, padding: "9px 13px", boxShadow: "0 8px 30px rgba(0,0,0,0.45)", maxWidth: "92vw" }}>
             <span style={{ width: 8, height: 8, borderRadius: 4, background: outbox.online ? theme.warning : theme.danger, flexShrink: 0 }}/>
-            <span style={{ fontSize: 12, color: "#fff" }}>{!outbox.online ? (outbox.pending > 0 ? `Offline · ${outbox.pending} waiting to sync` : "Offline · saving on this device") : `${outbox.pending} waiting to sync`}</span>
-            {outbox.online && <button onClick={() => syncNow()} style={{ border: "none", borderRadius: 8, background: theme.primary, color: "#fff", fontSize: 11.5, fontWeight: 700, padding: "5px 11px", cursor: "pointer", fontFamily: "inherit" }}>Sync now</button>}
+            <span role={outbox.blocked || outbox.problem ? "alert" : "status"} style={{ fontSize: 12, color: "#fff", overflowWrap: "anywhere" }}>
+              {outbox.problem || (outbox.blocked ? `Sync paused · ${outbox.pending} retained · ${outbox.blocked.table === "cost_management_expenses" ? (outbox.blocked.op === "insert" ? [outbox.blocked.row?.shop, outbox.blocked.row?.date].filter(Boolean).join(" · ") || "Expense insert" : "Expense " + outbox.blocked.op) + " · " : ""}${String(outbox.blocked.err || "Rejected write").slice(0, 100)}` : !outbox.online ? (outbox.pending > 0 ? `Offline · ${outbox.pending} waiting to sync` : "Offline · saving on this device") : `${outbox.pending} waiting to sync`)}
+            </span>
+            {outbox.online && <button onClick={() => syncNow(true)} style={{ border: "none", borderRadius: 8, background: theme.primary, color: "#fff", fontSize: 11.5, fontWeight: 700, padding: "5px 11px", cursor: "pointer", fontFamily: "inherit" }}>{outbox.blocked || outbox.problem ? "Retry sync" : "Sync now"}</button>}
           </div>
         )}
 
@@ -1686,22 +1688,40 @@ const OUTBOX_KEY = "cm_outbox", OUTBOX_EVT = "cm-outbox-changed";
 const missingTable = (m) => /does not exist|schema cache|could not find the table/i.test(String(m || ""));
 const netError = (m) => /fetch|network|timeout|failed to send|load failed/i.test(String(m || ""));
 let syncOff = false; // set when 011/012 aren't applied — the app then behaves exactly as before
-const getOutbox = () => { try { const a = JSON.parse(localStorage.getItem(OUTBOX_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
-// Cap is generous: the seed alone can be ~600 ops (150 stops + 60 blocks + 400
-// corners), and it must never evict an unsent expense sitting ahead of it.
+// An unreadable queue is not an empty queue. Never overwrite it on a failed read.
+const readOutbox = () => {
+  try {
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    if (raw == null) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) && list.every(o => o && typeof o.qid === "string" && typeof o.table === "string" && typeof o.op === "string") ? list : null;
+  } catch (e) { return null; }
+};
+const getOutbox = () => readOutbox() || [];
 const OUTBOX_CAP = 2000;
-const writeOutbox = (l) => {
-  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(l.slice(-OUTBOX_CAP))); } catch (e) { return false; }
-  window.dispatchEvent(new Event(OUTBOX_EVT));
+const OUTBOX_READ_ERROR = "Can't read pending writes on this device. No new write was queued.";
+const OUTBOX_WRITE_ERROR = "Device storage couldn't save pending writes. Free space or connect and try again.";
+const OUTBOX_FULL_ERROR = "Sync pending entries before adding more writes.";
+const notifyOutbox = () => window.dispatchEvent(new Event(OUTBOX_EVT));
+const writeOutbox = (list, notify = true) => {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); } catch (e) { return false; }
+  if (notify) notifyOutbox();
   return true;
 };
 const queuedItem = op => ({ qid: "q" + Date.now() + Math.random().toString(36).slice(2, 6), ts: Date.now(), tries: 0, ...op });
-const enqueue = (op) => {
-  if (syncOff) return null;
-  const item = queuedItem(op);
-  writeOutbox([...getOutbox(), item]);
+const appendOutbox = (ops) => {
+  if (syncOff) return { ok: false, error: "Offline sync unavailable — this can't be queued." };
+  const existing = readOutbox();
+  if (!existing) return { ok: false, error: OUTBOX_READ_ERROR };
+  if (existing.length + ops.length > OUTBOX_CAP) return { ok: false, error: OUTBOX_FULL_ERROR };
+  const items = ops.map(queuedItem);
+  if (!writeOutbox([...existing, ...items])) return { ok: false, error: OUTBOX_WRITE_ERROR };
   if (navigator.onLine) setTimeout(drainOutbox, 0);
-  return item;
+  return { ok: true, queued: true, items };
+};
+const enqueue = (op) => {
+  const res = appendOutbox([op]);
+  return res.ok ? res.items[0] : null;
 };
 // Temp-id remap: an insert whose real id later ops depend on carries tempId.
 // Rewriting the queued JSON is crude but exact — a temp id is a unique string
@@ -1710,15 +1730,53 @@ const remapTemp = (list, tempId, realId) => {
   const from = JSON.stringify(tempId), to = typeof realId === "number" ? String(realId) : JSON.stringify(realId);
   try { return JSON.parse(JSON.stringify(list).split(from).join(to)); } catch (e) { return list; }
 };
-let draining = false;
-async function drainOutbox() {
-  if (draining || syncOff || !navigator.onLine || !getOutbox().length) return;
-  const { data: sess } = await supabase.auth.getSession();
-  if (!sess || !sess.session) return; // signed out: keep the queue rather than lose it
+let draining = false, pendingOutboxAck = null, outboxProblem = "";
+const setOutboxProblem = (message) => {
+  if (outboxProblem !== message) { outboxProblem = message; notifyOutbox(); }
+};
+// If the server accepted a write but local storage cannot acknowledge it, do
+// not send that write again during this page lifetime. Persist the acknowledgement
+// first, keeping all entries appended while the request was in flight.
+function persistOutboxAck() {
+  if (!pendingOutboxAck) return true;
+  const { qid, tempId, realId } = pendingOutboxAck;
+  const list = readOutbox();
+  if (!list || !list.length || list[0].qid !== qid) {
+    setOutboxProblem("Sync acknowledgement needs reconciliation. Pending writes were retained.");
+    return false;
+  }
+  let rest = list.slice(1);
+  if (tempId && realId != null) rest = remapTemp(rest, tempId, realId);
+  if (!writeOutbox(rest, false)) {
+    setOutboxProblem("Server accepted a write, but device storage couldn't confirm it. Retry sync without closing the app.");
+    return false;
+  }
+  if (tempId && realId != null) TEMP_IDS[tempId] = realId;
+  pendingOutboxAck = null;
+  outboxProblem = "";
+  notifyOutbox();
+  return true;
+}
+async function drainOutbox(retryRejected = false) {
+  if (draining || syncOff || !navigator.onLine) return;
+  if (outboxProblem && !pendingOutboxAck && !retryRejected) return;
+  // Acquire the lock before awaiting authentication: reconnect, periodic sync
+  // and scheduled drains can otherwise send the same head simultaneously.
   draining = true;
   try {
-    while (getOutbox().length) {
-      const it = getOutbox()[0];
+    if (!persistOutboxAck()) return;
+    const initial = readOutbox();
+    if (!initial) { setOutboxProblem(OUTBOX_READ_ERROR); return; }
+    if (!initial.length) { setOutboxProblem(""); return; }
+    const { data: sess } = await supabase.auth.getSession();
+    if (!sess || !sess.session) return;
+    while (navigator.onLine) {
+      const list = readOutbox();
+      if (!list) { setOutboxProblem(OUTBOX_READ_ERROR); break; }
+      if (!list.length) { setOutboxProblem(""); break; }
+      const it = list[0];
+      if (it.blocked && !retryRejected) break;
+      retryRejected = false; // only an explicit retry of the current rejected head
       let error = null, data = null;
       try {
         const t = supabase.from(it.table);
@@ -1726,24 +1784,35 @@ async function drainOutbox() {
         else if (it.op === "insert") { const r = await t.insert(it.row).select("id").single(); error = r.error; data = r.data; }
         else if (it.op === "update") { const r = await t.update(it.row).match(it.match); error = r.error; }
         else if (it.op === "delete") { const r = await t.delete().match(it.match); error = r.error; }
+        else error = new Error("Unsupported queued operation");
       } catch (e) { error = e; }
       if (error) {
         const msg = error.message || String(error);
-        if (missingTable(msg) && it.table === REQ_TABLE) { reqServerOff = true; writeOutbox(getOutbox().slice(1)); continue; } // 013 not applied: requests stay local, re-pushed by syncRequests once it is
-        if (missingTable(msg)) { syncOff = true; console.warn("sync off — run migration 011_stops.sql:", msg); break; }
-        if (netError(msg) || !navigator.onLine) break; // still offline: stop, keep order, retry later
-        // A rejected row must not wedge everything behind it: send it to the back,
-        // and drop it after three tries rather than blocking the queue forever.
-        const rest = getOutbox().slice(1), tries = (it.tries || 0) + 1;
-        if (tries >= 3) { console.warn("dropped queued write after 3 tries", it.table, msg); writeOutbox(rest); }
-        else writeOutbox([...rest, { ...it, tries, err: msg }]);
-        continue;
+        if (missingTable(msg) && it.table === "cost_management_requests") {
+          // Optional legacy request migration: the local request copy is re-pushed by syncRequests.
+          reqServerOff = true;
+          pendingOutboxAck = { qid: it.qid };
+          if (!persistOutboxAck()) break;
+          continue;
+        }
+        if (netError(msg) || !navigator.onLine) break;
+        // Retain the rejected operation and its dependants in FIFO order. Never
+        // drop or rotate a rejected insert ahead of its own edits or deletes.
+        const current = readOutbox();
+        if (!current || !current.length || current[0].qid !== it.qid ||
+            !writeOutbox([{ ...it, tries: (it.tries || 0) + 1, err: msg, blocked: true }, ...current.slice(1)], false)) {
+          setOutboxProblem("A queued write was rejected, and device storage couldn't record the error. Pending writes were retained.");
+        } else {
+          outboxProblem = "";
+          notifyOutbox();
+        }
+        break;
       }
-      let rest = getOutbox().slice(1);
-      if (it.tempId && data && data.id != null) { TEMP_IDS[it.tempId] = data.id; rest = remapTemp(rest, it.tempId, data.id); }
-      writeOutbox(rest);
+      pendingOutboxAck = { qid: it.qid, tempId: it.tempId, realId: data && data.id };
+      if (!persistOutboxAck()) break;
     }
-  } finally { draining = false; }
+  } catch (e) { console.warn("Pending sync interrupted", e.message || String(e)); }
+  finally { draining = false; }
 }
 // ── One write path. Online: straight to Supabase, exactly as before. Offline, or a
 //  network error mid-request: into the outbox, reported as { ok, queued }. If the
@@ -1756,21 +1825,39 @@ async function writeThrough(w) {
   if (w.match && w.match.id != null && TEMP_IDS[w.match.id] != null) w = { ...w, match: { ...w.match, id: TEMP_IDS[w.match.id] } };
   const many = w.op === "insert" && Array.isArray(w.row) ? w.row : null;
   const queueIt = () => {
-    if (syncOff) return { ok: false, error: "Offline — this can't be saved until you're back online" };
-    // Single expense inserts need the same storage and capacity guarantees as
-    // multi-day batches. Keep the online insert shape and other tables unchanged.
-    const expenseRows = many || (w.op === "insert" && w.table === "cost_management_expenses" ? [w.row] : null);
-    if (expenseRows) {
-      const existing = getOutbox();
-      if (existing.length + expenseRows.length > OUTBOX_CAP) return { ok: false, error: "Sync pending entries before adding expenses." };
-      const items = expenseRows.map(row => queuedItem({ table: w.table, op: "insert", row, tempId: newTempId() }));
-      if (!writeOutbox([...existing, ...items])) return { ok: false, error: "Device storage is full. Connect and try saving again." };
-      if (navigator.onLine) setTimeout(drainOutbox, 0);
+    // Repair an explicitly rejected expense insert from its existing history
+    // edit form. Preserve its temporary id and place in the queue. Never mutate
+    // an in-flight or acknowledged write, and never discard dependent writes.
+    if (!draining && !pendingOutboxAck && w.table === "cost_management_expenses" && w.op === "update" && w.match && isTempId(w.match.id)) {
+      const list = readOutbox();
+      const head = list && list[0];
+      if (head && head.blocked && head.table === w.table && head.op === "insert" && head.tempId === w.match.id) {
+        const repaired = { ...head, row: { ...head.row, ...w.row } };
+        const rest = list.slice(1);
+        // A later pending delete means this entry is already scheduled for
+        // removal. Don't claim that editing it succeeded.
+        if (rest.some(o => o.table === w.table && o.op === "delete" && o.match && String(o.match.id) === w.match.id))
+          return { ok: false, error: "This pending expense is already scheduled for deletion." };
+        // Correct the insert so it can sync, but keep a newer user edit at the
+        // tail if an older pending update might otherwise overwrite it.
+        const needsFollowUp = rest.some(o => o.table === w.table && o.op === "update" && (!o.match || o.match.id == null || String(o.match.id) === w.match.id));
+        if (needsFollowUp && list.length >= OUTBOX_CAP) return { ok: false, error: OUTBOX_FULL_ERROR };
+        const next = [repaired, ...rest, ...(needsFollowUp ? [queuedItem(w)] : [])];
+        // Keep the rejection marker until the user explicitly retries sync.
+        if (!writeOutbox(next)) return { ok: false, error: OUTBOX_WRITE_ERROR };
+        return { ok: true, queued: true };
+      }
     }
-    else enqueue({ ...w, tempId: w.op === "insert" ? newTempId() : undefined });
-    return { ok: true, queued: true };
+    const expenseRows = many || (w.op === "insert" && w.table === "cost_management_expenses" ? [w.row] : null);
+    const ops = expenseRows
+      ? expenseRows.map(row => ({ table: w.table, op: "insert", row, tempId: newTempId() }))
+      : [{ ...w, tempId: w.op === "insert" ? newTempId() : undefined }];
+    const res = appendOutbox(ops);
+    return res.ok ? { ok: true, queued: true } : res;
   };
-  if (!navigator.onLine || getOutbox().some((o) => o.table === w.table)) return queueIt();
+  const existing = readOutbox();
+  if (!existing) return { ok: false, error: OUTBOX_READ_ERROR };
+  if (!navigator.onLine || existing.some((o) => o.table === w.table)) return queueIt();
   if (w.match && isTempId(w.match.id)) return queueIt();
   let error = null;
   try {
@@ -1967,8 +2054,14 @@ function startRequestHub() {
 // tmp id; the drain remaps it inside the queued request upsert, and this listener fixes the local copy.
 async function insertExpenseWithId(row) {
   const T = "cost_management_expenses";
-  const queue = () => { const tempId = newTempId(); return enqueue({ table: T, op: "insert", row, tempId }) ? { ok: true, queued: true, id: tempId } : { ok: false, error: "Offline — this can't be saved until you're back online" }; };
-  if (!navigator.onLine || getOutbox().some((o) => o.table === T)) return queue();
+  const queue = () => {
+    const tempId = newTempId();
+    const res = appendOutbox([{ table: T, op: "insert", row, tempId }]);
+    return res.ok ? { ok: true, queued: true, id: tempId } : res;
+  };
+  const existing = readOutbox();
+  if (!existing) return { ok: false, error: OUTBOX_READ_ERROR };
+  if (!navigator.onLine || existing.some((o) => o.table === T)) return queue();
   try {
     const { data, error } = await supabase.from(T).insert(row).select("id").single();
     if (error) return netError(error.message) ? queue() : { ok: false, error: error.message };
@@ -2297,31 +2390,37 @@ const SYNC_SEEDED_KEY = "cm_sync_seeded";
 // would erase its own pre-v27 "never here" list and remembered corners.
 //
 // Two guards keep it a ONE-time thing: `seedTried` means it is attempted at most
-// once per page load; the persistent flag is only set once the drain confirmed
-// the writes landed. The seed appends behind whatever is already queued — the cap
-// (2,000) is sized so it can never evict those — and it is the ONLY route to the
+// once successfully queued per page load; the persistent flag is only set once the drain confirmed
+// the writes landed. The seed appends behind whatever is already queued, or
+// fails without modifying it if capacity is insufficient. It is the ONLY route to the
 // flag, so a pull can never happen on a device whose seed has not landed.
 let seedTried = false;
 function seedSyncFromLocal() {
   if (syncOff || seedTried || localStorage.getItem(SYNC_SEEDED_KEY)) return false;
-  seedTried = true;
   try {
-    getStops().forEach((s) => enqueue({ table: "cost_management_stops", op: "upsert", row: stopToRow({ ...s, updatedAt: s.updatedAt || s.startedAt || Date.now() }), onConflict: "user_id,id" }));
-    getStopBlocks().forEach((b) => enqueue({ table: "cost_management_stop_blocks", op: "upsert", row: { id: b.id, lat: b.lat, lng: b.lng, label: b.label || null }, onConflict: "user_id,id" }));
-    enqueue({ table: "cost_management_stop_settings", op: "upsert", row: { cfg: getStopCfg(), updated_at: new Date().toISOString() }, onConflict: "user_id" });
-    return true;
-  } catch (e) { console.warn("sync seed failed — will retry next load", e); return false; }
+    const ops = [
+      ...getStops().map(s => ({ table: "cost_management_stops", op: "upsert", row: stopToRow({ ...s, updatedAt: s.updatedAt || s.startedAt || Date.now() }), onConflict: "user_id,id" })),
+      ...getStopBlocks().map(b => ({ table: "cost_management_stop_blocks", op: "upsert", row: { id: b.id, lat: b.lat, lng: b.lng, label: b.label || null }, onConflict: "user_id,id" })),
+      { table: "cost_management_stop_settings", op: "upsert", row: { cfg: getStopCfg(), updated_at: new Date().toISOString() }, onConflict: "user_id" }
+    ];
+    // All seed operations must fit and persist together; a partial seed must
+    // never set the synced flag or allow a server pull over local data.
+    const result = appendOutbox(ops);
+    seedTried = result.ok;
+    return result.ok;
+  } catch (e) { console.warn("sync seed failed — will retry", e); return false; }
 }
-async function syncNow() {
+async function syncNow(retryRejected = false) {
   if (syncOff || !navigator.onLine) return;
   // Seed only once signed in — a signed-out drain sends nothing, and seeding into a
   // queue that cannot move would just sit there.
   const { data: sess } = await supabase.auth.getSession();
   if (!sess || !sess.session) return;
   seedSyncFromLocal();
-  await drainOutbox();
-  if (syncOff) { seedTried = false; return; } // tables missing: nothing landed; allow the seed again after migrations + reload
-  if (getOutbox().length) return; // unsent local work (seed included): a pull here would overwrite it
+  await drainOutbox(retryRejected);
+  if (syncOff) { seedTried = false; return; }
+  const remaining = readOutbox();
+  if (!remaining || remaining.length || pendingOutboxAck || outboxProblem) return; // never pull over unsent or unreadable local work
   // The flag is set ONLY when the seed was enqueued (this load) and the queue it
   // sat in has fully drained. A device whose flag is unset and whose seed has not
   // run this load never reaches the pull below.
@@ -2332,7 +2431,10 @@ async function syncNow() {
   await syncPull();
 }
 const useOutbox = () => {
-  const read = () => ({ pending: getOutbox().length, online: navigator.onLine, off: syncOff });
+  const read = () => {
+    const list = readOutbox();
+    return { pending: list ? list.length : 0, blocked: list && list.find(o => o.blocked), problem: outboxProblem || (!list ? OUTBOX_READ_ERROR : ""), online: navigator.onLine, off: syncOff };
+  };
   const [v, setV] = useState(read);
   useEffect(() => {
     const h = () => setV(read());
@@ -4496,8 +4598,9 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
     if (!editingCat?.name.trim()) return;
     const res = await writeThrough({ table: "cost_management_categories", op: "update", row: { name: editingCat.name, icon: editingCat.icon, color: editingCat.color }, match: { id: editingCat.id } });
     if (res.ok && editingCat.originalName !== editingCat.name) {
-      await writeThrough({ table: "cost_management_expenses", op: "update", row: { category: editingCat.name }, match: { category: editingCat.originalName } });
-      await writeThrough({ table: "cost_management_shops", op: "update", row: { category: editingCat.name }, match: { category: editingCat.originalName } });
+      const expenses = await writeThrough({ table: "cost_management_expenses", op: "update", row: { category: editingCat.name }, match: { category: editingCat.originalName } });
+      const shops = await writeThrough({ table: "cost_management_shops", op: "update", row: { category: editingCat.name }, match: { category: editingCat.originalName } });
+      if (!expenses.ok || !shops.ok) { showToast("error", "Category saved, but related records weren't all updated: " + (expenses.error || shops.error)); fetchData(); return; }
     }
     if (!res.ok) showToast("error", res.error); else { showToast("success", res.queued ? "Updated · will sync" : "Updated"); setEditingCat(null); fetchData(); }
   };
@@ -4517,7 +4620,8 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
       const oldT = editingTag.originalName;
       for (const exp of allExpenses.filter((e) => (e.tags || "").split(",").includes(oldT))) {
         const newTags = (exp.tags || "").split(",").map(t => t === oldT ? editingTag.name : t).join(",");
-        await writeThrough({ table: "cost_management_expenses", op: "update", row: { tags: newTags }, match: { id: exp.id } });
+        const updated = await writeThrough({ table: "cost_management_expenses", op: "update", row: { tags: newTags }, match: { id: exp.id } });
+        if (!updated.ok) { showToast("error", "Tag saved, but not all expenses were updated: " + updated.error); fetchData(); return; }
       }
     }
     if (!res.ok) showToast("error", res.error); else { showToast("success", res.queued ? "Updated · will sync" : "Updated"); setEditingTag(null); fetchData(); }
@@ -4543,7 +4647,8 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
     const res = await writeThrough({ table: "cost_management_shops", op: "update", row: { name: editingShop.name, category: editingShop.category, is_favorite: editingShop.is_favorite }, match: { id: editingShop.id } });
     // Update expenses if shop name changed
     if (res.ok && editingShop.originalName !== editingShop.name) {
-      await writeThrough({ table: "cost_management_expenses", op: "update", row: { shop: editingShop.name }, match: { shop: editingShop.originalName } });
+      const updated = await writeThrough({ table: "cost_management_expenses", op: "update", row: { shop: editingShop.name }, match: { shop: editingShop.originalName } });
+      if (!updated.ok) { showToast("error", "Shop saved, but expenses weren't all updated: " + updated.error); fetchData(); return; }
     }
     if (!res.ok) showToast("error", res.error); else { showToast("success", res.queued ? "Updated · will sync" : "Updated"); setEditingShop(null); fetchData(); }
   };
