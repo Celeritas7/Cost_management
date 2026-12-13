@@ -701,7 +701,7 @@ function capturePinCandidates(pins) {
   return pins.filter(p => p.shop && captureCoordinates(p) &&
     /^(supermarket|convenience|konbini|コンビニ|asian shop|restaurant|daily need stuffs|shopping|café|cafe|food|groceries|retail|pharmacy|drugstore|clothing|bakery|bookstore|book shop|liquor store)$/i.test(String(p.category || "").trim()))
     .map(p => ({ name: p.shop, place_name: p.areaName || (p.label !== p.shop ? p.label : "") || "",
-      lat: p.lat, lng: p.lng, pin_key: p.lat + "," + p.lng, source: "pin" }));
+      lat: p.lat, lng: p.lng, pin_key: p.lat + "," + p.lng, source: "pin", ...(p.place_id ? { place_id: p.place_id } : {}) }));
 }
 function capturePriority(candidate, catalogue) {
   if (candidate.source === "pin" || (candidate.place_id && catalogue.ids.has(candidate.place_id))) return 3;
@@ -1262,6 +1262,20 @@ function App({ session, onSignOut, reminderScope }) {
     return () => { dead = true; };
   }, [currency, shopKey, locTriggers, pinsVer]);
 
+  // Saved outlets name a stop like a pin does (their shop's category sets the stay time);
+  // the panel then shows which branch, and asks when several are in reach.
+  const branches = useBranches();
+  const branchPins = useMemo(() => {
+    const byName = {}; shops.forEach((x) => { byName[x.name] = x; });
+    return branches.filter((b) => (b.region || "JPY") === currency && captureCoordinates(branchPos(b))).map((b) => {
+      const sh = byName[b.shop];
+      return { lat: Number(b.lat), lng: Number(b.lng), radius: BRANCH_MATCH_M, shop: b.shop, category: sh ? sh.category : null, label: b.branch || null, areaName: null, branch: b.branch || "", place_id: b.place_id || null };
+    });
+  }, [branches, currency, shopKey]);
+  const detectPins = useMemo(() => [...stopPins, ...branchPins], [stopPins, branchPins]);
+  useEffect(() => { if (!loading) syncBranches(); }, [loading]);
+  const [backfillOpen, setBackfillOpen] = useState(false);
+
   // Dwell evaluator, independent of triggers: it reads the position the trigger
   // watch already keeps in posRef (no second GPS subscription, no extra battery).
   // An anchor is held while you stay inside cfg.radius of it; crossing the
@@ -1299,8 +1313,8 @@ function App({ session, onSignOut, reminderScope }) {
       // Area-level spots (the area's own 500 m point, or an area holding 0 or 2+ shops)
       // resolve nothing: they can label a stop "near X" but the stop is treated as
       // unrecognised, so the category switches can never be bypassed by them.
-      const pin = matchPin(st.anchor, stopPins.filter((p) => p.shop && p.category));
-      const hint = pin ? null : matchPin(st.anchor, stopPins.filter((p) => !p.shop || !p.category));
+      const pin = matchPin(st.anchor, detectPins.filter((p) => p.shop && p.category));
+      const hint = pin ? null : matchPin(st.anchor, detectPins.filter((p) => !p.shop || !p.category));
       if (pin) { if (!stopCatOn(pin.category, cfg)) return; }
       else if (!cfg.unknown) return;
       const need = stopMinutesFor(pin && pin.category, cfg);
@@ -1320,7 +1334,7 @@ function App({ session, onSignOut, reminderScope }) {
     tick();
     const iv = setInterval(tick, 20000);
     return () => clearInterval(iv);
-  }, [loading, currency, stopPins]);
+  }, [loading, currency, detectPins]);
 
   // Test stop: dwell can't be waited out in an embedded preview, and GPS is often
   // blocked there — this records the current position as an already-qualified stop.
@@ -1330,8 +1344,8 @@ function App({ session, onSignOut, reminderScope }) {
     navigator.geolocation.getCurrentPosition(
       (p) => {
         const pos = { lat: p.coords.latitude, lng: p.coords.longitude };
-        const pin = matchPin(pos, stopPins.filter((x) => x.shop && x.category));
-        const hint = pin ? null : matchPin(pos, stopPins.filter((x) => !x.shop || !x.category));
+        const pin = matchPin(pos, detectPins.filter((x) => x.shop && x.category));
+        const hint = pin ? null : matchPin(pos, detectPins.filter((x) => !x.shop || !x.category));
         const need = stopMinutesFor(pin && pin.category, getStopCfg());
         pushStop({ id: "s" + Date.now(), region: currency, lat: pos.lat, lng: pos.lng, startedAt: Date.now() - Math.max(1, need) * 60000, endedAt: Date.now(), status: "open",
           shop: pin ? pin.shop : null, category: pin ? pin.category : null,
@@ -1342,14 +1356,16 @@ function App({ session, onSignOut, reminderScope }) {
       () => setStopStatus("Couldn't read your location."),
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
-  }, [stopPins, currency]);
+  }, [detectPins, currency]);
 
-  const logStop = async (s, { shop, category, amount }) => {
+  const logStop = async (s, { shop, category, amount, place_name, place_id }) => {
     if (!shop || !(Number(amount) > 0)) return { ok: false };
-    const record = { region: s.region || currency, date: ymdLocal(new Date(s.startedAt)), category: category || "Other", shop, amount: Number(amount), notes: "", expense_type: "normal", tags: "" };
+    // The branch rides on the same columns Find near me fills (019): place_name + place_id.
+    const record = { region: s.region || currency, date: ymdLocal(new Date(s.startedAt)), category: category || "Other", shop,
+      place_name: String(place_name || "").trim() || null, place_id: place_id || null, amount: Number(amount), notes: "", expense_type: "normal", tags: "" };
     const res = await writeThrough({ table: "cost_management_expenses", op: "insert", row: record });
     if (!res.ok) return { ok: false, msg: res.error };
-    updateStop(s.id, { status: "logged", loggedAt: Date.now() });
+    updateStop(s.id, { status: "logged", loggedAt: Date.now(), shop });
     if (!res.queued) await fetchData();
     flashDue(res.queued ? `Saved ${shop} · will sync` : `Added ${shop}`);
     return { ok: true };
@@ -1481,7 +1497,7 @@ function App({ session, onSignOut, reminderScope }) {
   const hideFloating = isMobile && keyboardUp;
 
   return (
-    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, reminderScope, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, stopPins, favouriteAreas, favouriteAreaStatus }}>
+    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, reminderScope, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, stopPins, branchPins, openBranchBackfill: () => setBackfillOpen(true), favouriteAreas, favouriteAreaStatus }}>
       <div style={{minHeight:"100vh",background:theme.bg,color:theme.text,fontFamily:"'Noto Sans JP', system-ui, sans-serif"}}>
         {/* Header */}
         <div style={{background:theme.headerBg,borderBottom:`1px solid ${theme.cardBorder}`,padding:"calc(14px + env(safe-area-inset-top, 0px)) 16px 14px"}}>
@@ -1642,7 +1658,11 @@ function App({ session, onSignOut, reminderScope }) {
         )}
 
         {stopsOpen && openStops.length > 0 && (
-          <StopsPanel stops={openStops} pins={stopPins} shopAreas={shopAreas} onRemember={rememberStop} onLog={logStop} onDismiss={dismissStop} onBlock={blockStop} onCheckDup={stopDup} onClose={() => setStopsOpen(false)} />
+          <StopsPanel stops={openStops} pins={stopPins} branches={branches} allExpenses={RAW} shopAreas={shopAreas} onRemember={rememberStop} onLog={logStop} onDismiss={dismissStop} onBlock={blockStop} onCheckDup={stopDup} onClose={() => setStopsOpen(false)} />
+        )}
+
+        {backfillOpen && (
+          <BranchBackfillPanel proposals={branchBackfillProposals(RAW, getStops(), branches, currency)} onDone={() => fetchData()} onClose={() => setBackfillOpen(false)} />
         )}
 
         {hubReport && (
@@ -2113,6 +2133,118 @@ const stopCoords = (s) => Number(s.lat).toFixed(4) + ", " + Number(s.lng).toFixe
 const getStopBlocks = () => { try { const a = JSON.parse(localStorage.getItem(STOP_BLOCKS_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
 const writeStopBlocks = (l) => { try { localStorage.setItem(STOP_BLOCKS_KEY, JSON.stringify(l.slice(-60))); } catch (e) {} window.dispatchEvent(new Event(STOPS_EVT)); };
 const addStopBlock = (pos, label) => { const b = { id: "b" + Date.now(), lat: Number(pos.lat), lng: Number(pos.lng), label: label || null, ts: Date.now() }; writeStopBlocks([...getStopBlocks(), b]); enqueue({ table: "cost_management_stop_blocks", op: "upsert", row: { id: b.id, lat: b.lat, lng: b.lng, label: b.label }, onConflict: "user_id,id" }); };
+// ── Branch list: which outlet of a shop a stop was at (Dec 13). One row per outlet you
+// confirmed: a shop picked in "Find shops near me", or a branch picked or typed on a stop.
+// Nothing is added without your pick. A later stop within BRANCH_MATCH_M of exactly one saved
+// outlet is named with it, with no lookup; two or more that close and you choose, never a guess.
+// Local copy first (cm_branches); cost_management_branches (migrations/021) keeps devices in
+// step. Until 021 runs the list stays on this device and nothing else changes.
+const BRANCHES_KEY = "cm_branches", BRANCHES_EVT = "cm-branches-changed", BRANCH_TABLE = "cost_management_branches", BRANCH_MATCH_M = 100;
+let branchServerOff = false;
+const branchKey = (b) => (b.place_id ? "p:" + b.place_id : "n:" + captureText(b.shop) + "|" + captureText(b.branch));
+const getBranches = () => { try { const a = JSON.parse(localStorage.getItem(BRANCHES_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+const writeBranches = (l) => { try { localStorage.setItem(BRANCHES_KEY, JSON.stringify(l.slice(-500))); } catch (e) {} window.dispatchEvent(new Event(BRANCHES_EVT)); };
+const coordNum = (v) => (v == null || v === "" ? NaN : Number(v)); // Number(null) is 0, a real place
+const branchPos = (p) => ({ lat: coordNum(p && p.lat), lng: coordNum(p && p.lng) });
+// Same outlet = same place id, or the same shop + branch label within 150 m. A repeat bumps visits.
+function branchMerge(list, b, now = Date.now()) {
+  const region = b.region || "JPY";
+  const i = list.findIndex((x) => (x.region || "JPY") === region && (
+    (b.place_id && x.place_id === b.place_id) ||
+    (captureText(x.shop) === captureText(b.shop) && captureText(x.branch) === captureText(b.branch) && distanceMeters(branchPos(x), branchPos(b)) <= 150)));
+  if (i < 0) {
+    const row = { id: "br" + now.toString(36) + Math.random().toString(36).slice(2, 6), region, shop: b.shop, branch: b.branch || "", place_id: b.place_id || null,
+      lat: Number(b.lat), lng: Number(b.lng), source: b.source || "stop", visits: 1, lastSeen: now, updatedAt: now };
+    return { list: [...list, row], row, added: true };
+  }
+  const cur = list[i];
+  const row = { ...cur, place_id: cur.place_id || b.place_id || null, branch: cur.branch || b.branch || "", visits: (cur.visits || 1) + 1, lastSeen: now, updatedAt: now };
+  const out = list.slice(); out[i] = row;
+  return { list: out, row, added: false };
+}
+// Saved outlets within reach of a position, nearest first.
+function branchesNear(pos, branches, region, radius = BRANCH_MATCH_M) {
+  const p = branchPos(pos);
+  if (!captureCoordinates(p)) return [];
+  return (branches || []).filter((b) => (b.region || "JPY") === (region || "JPY") && captureCoordinates(branchPos(b)))
+    .map((b) => ({ ...b, _d: Math.round(distanceMeters(p, branchPos(b))) }))
+    .filter((b) => b._d <= radius).sort((a, b) => a._d - b._d);
+}
+// One saved outlet in reach names the stop; none or several → nothing is picked for you.
+const branchAuto = (near) => (near && near.length === 1 ? near[0] : null);
+const branchToRow = (b) => ({ id: b.id, region: b.region || "JPY", shop: b.shop, branch: b.branch || "", place_id: b.place_id || null, lat: b.lat, lng: b.lng,
+  source: b.source || "stop", visits: b.visits || 1, last_seen_at: new Date(b.lastSeen || Date.now()).toISOString(), updated_at: new Date(b.updatedAt || Date.now()).toISOString() });
+const rowToBranch = (r) => ({ id: r.id, region: r.region || "JPY", shop: r.shop, branch: r.branch || "", place_id: r.place_id || null, lat: Number(r.lat), lng: Number(r.lng),
+  source: r.source || "stop", visits: r.visits || 1, lastSeen: Date.parse(r.last_seen_at) || 0, updatedAt: Date.parse(r.updated_at) || 0 });
+const branchServerMissing = (error) => { if (!missingTable(error && error.message)) return false; if (!branchServerOff) console.warn("branches stay on this device — run migrations/021_branches.sql"); branchServerOff = true; return true; };
+// Direct upsert, never the outbox: a missing 021 table must not block other queued writes.
+async function pushBranch(row) {
+  if (branchServerOff || !navigator.onLine || !row) return;
+  try {
+    const { error } = await supabase.from(BRANCH_TABLE).upsert(branchToRow(row), { onConflict: "user_id,id" });
+    if (error && !branchServerMissing(error)) console.warn("[branches] save failed", error.message);
+  } catch (e) { console.warn("[branches] save failed", e && e.message); }
+}
+function saveBranch(b) {
+  if (!b || !String(b.shop || "").trim() || !captureCoordinates(branchPos(b))) return null;
+  const { list, row } = branchMerge(getBranches(), { ...b, shop: String(b.shop).trim(), branch: String(b.branch || "").trim() });
+  writeBranches(list);
+  pushBranch(row);
+  return row;
+}
+// Pull: union by id, newest change wins; local rows the server lacks (or has older) are pushed.
+async function syncBranches() {
+  if (branchServerOff || !navigator.onLine) return;
+  let res;
+  try { res = await supabase.from(BRANCH_TABLE).select("*"); } catch (e) { return; }
+  if (res.error) { branchServerMissing(res.error); return; }
+  const byId = {}, server = {};
+  getBranches().forEach((b) => { byId[b.id] = b; });
+  (res.data || []).forEach((r) => { const b = rowToBranch(r); server[b.id] = b; const cur = byId[b.id]; if (!cur || (b.updatedAt || 0) >= (cur.updatedAt || 0)) byId[b.id] = b; });
+  writeBranches(Object.values(byId));
+  for (const b of Object.values(byId)) if (!server[b.id] || (b.updatedAt || 0) > (server[b.id].updatedAt || 0)) await pushBranch(b);
+}
+function useBranches() {
+  const [list, setList] = useState(getBranches);
+  useEffect(() => { const h = () => setList(getBranches()); window.addEventListener(BRANCHES_EVT, h); return () => window.removeEventListener(BRANCHES_EVT, h); }, []);
+  return list;
+}
+// Past entries logged from a stop with only the shop name. A stop is tied to ONE entry only when
+// the day, the shop (when the stop knows it) and the log time (within 10 min) all agree; then a
+// saved branch of that shop within reach of the stop is offered. Several branches → you choose.
+function branchBackfillProposals(expenses, stops, branches, region) {
+  const out = [], used = new Set();
+  const seen = new Set(), rows = (expenses || []).filter((e) => e && e.id != null && !seen.has(e.id) && seen.add(e.id));
+  for (const s of stops || []) {
+    if (s.status !== "logged" || !captureCoordinates(branchPos(s)) || (s.region || "JPY") !== (region || "JPY")) continue;
+    if (!s.shop && !s.loggedAt) continue; // nothing to tie the stop to one entry
+    const day = ymdLocal(new Date(s.startedAt));
+    const cands = rows.filter((e) => !used.has(e.id) && e.date === day && !String(e.place_name || "").trim() &&
+      (!s.shop || e.shop === s.shop) &&
+      (!s.loggedAt || (e.created_at && Math.abs(Date.parse(e.created_at) - s.loggedAt) <= 600000)));
+    if (cands.length !== 1) continue;
+    const e = cands[0];
+    const options = branchesNear(s, (branches || []).filter((b) => b.shop === e.shop), region);
+    if (!options.length) continue;
+    used.add(e.id);
+    out.push({ id: e.id, expense: e, stop: s, options, pick: options.length === 1 ? 0 : null });
+  }
+  return out;
+}
+// Spend per shop, split by branch, for shops with at least one entry that names its branch.
+function branchBreakdown(rows, limit = 5) {
+  const m = new Map();
+  for (const r of rows || []) {
+    const shop = String(r.shop || "").trim(); if (!shop || r._tripSummary || r._leg) continue;
+    const s = m.get(shop) || { shop, total: 0, named: 0, branches: new Map() };
+    const amt = Number(r.amount) || 0, name = String(r.place_name || "").trim();
+    s.total += amt; if (name) s.named += 1;
+    const b = s.branches.get(name) || { name: name || "No branch saved", total: 0, visits: 0, none: !name };
+    b.total += amt; b.visits += 1; s.branches.set(name, b); m.set(shop, s);
+  }
+  return [...m.values()].filter((s) => s.named > 0).sort((a, b) => b.total - a.total).slice(0, limit)
+    .map((s) => ({ shop: s.shop, total: s.total, branches: [...s.branches.values()].sort((a, b) => (a.none - b.none) || b.total - a.total) }));
+}
 const removeStopBlock = (id) => { writeStopBlocks(getStopBlocks().filter((b) => b.id !== id)); enqueue({ table: "cost_management_stop_blocks", op: "delete", match: { id } }); };
 const blockedAt = (pos, cfg) => { const R = Number((cfg || getStopCfg()).blockRadius) || 80; return getStopBlocks().find((b) => distanceMeters(pos, b) <= R) || null; };
 const stopDayLabel = (s) => { const d = new Date(s.startedAt), t = new Date(); const sameDay = ymdLocal(d) === ymdLocal(t);
@@ -2134,31 +2266,75 @@ const nearestShopPin = (pos, pins) => {
 };
 const stopMapUrl = (s) => "https://www.google.com/maps/search/?api=1&query=" + Number(s.lat).toFixed(6) + "," + Number(s.lng).toFixed(6);
 
-function StopsPanel({ stops, pins, shopAreas = {}, onRemember, onLog, onDismiss, onBlock, onCheckDup, onClose }) {
-  const { theme, shops, getCatIcon, getCatColor, inputStyle } = useTheme();
+function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = {}, onRemember, onLog, onDismiss, onBlock, onCheckDup, onClose }) {
+  const { theme, shops, categories = [], currency, getCatIcon, getCatColor, inputStyle } = useTheme();
   const [drafts, setDrafts] = useState({});
   const [busyId, setBusyId] = useState(null);
   const [fadingId, setFadingId] = useState(null);
   const [err, setErr] = useState("");
-  const draftOf = (s) => drafts[s.id] || { shop: s.shop || "", amount: "", remember: true };
+  const [openList, setOpenList] = useState({});
+  const [looks, setLooks] = useState({}); // stop id → { busy, results, msg } from a tapped "Find branch nearby"
+  const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
+  const validCats = useMemo(() => categories.map((c) => c.name), [categories]);
+  // Saved outlets in reach of each stop. Exactly one → filled in; several → the stop asks.
+  const nearBy = useMemo(() => { const m = {}; stops.forEach((s) => { m[s.id] = branchesNear(s, branches, s.region || currency); }); return m; }, [stops, branches, currency]);
+  const fromBranch = (b, kind) => ({ shop: b.shop, branch: b.branch || "", place_id: b.place_id || null, blat: Number(b.lat), blng: Number(b.lng), bkind: kind, bd: b._d, cat: b.cat || null });
+  const draftOf = (s) => {
+    if (drafts[s.id]) return drafts[s.id];
+    const auto = branchAuto(nearBy[s.id]);
+    if (auto) return { amount: "", remember: true, saveBranch: true, ...fromBranch(auto, "saved") };
+    return { shop: s.shop || "", amount: "", remember: true, saveBranch: true, branch: "", place_id: null, bkind: null };
+  };
   // An unknown stop named with a shop: remember it only when the shop is in exactly one area.
   const spotFor = (s, shop) => { if (s.pinned || !shop || !onRemember) return null; const a = shopAreas[shop] || []; return { area: a.length === 1 ? a[0] : null, count: a.length }; };
   const setDraft = (s, patch) => setDrafts((p) => ({ ...p, [s.id]: { ...draftOf(s), ...patch } }));
+  const pickBranch = (s, b, kind) => { setDraft(s, { ...fromBranch(b, kind), saveBranch: true }); setOpenList((p) => ({ ...p, [s.id]: false })); };
+  const clearBranch = (s) => { setDraft(s, { branch: "", place_id: null, bkind: null, bd: null }); setOpenList((p) => ({ ...p, [s.id]: false })); };
   const catOf = (name) => { const sh = shops.find((x) => x.name === name); return sh ? sh.category : null; };
   const shopList = useMemo(() => [...shops].sort((a, b) => (b.is_favorite ? 1 : 0) - (a.is_favorite ? 1 : 0) || a.name.localeCompare(b.name)), [shops]);
+  // The paid lookup runs only on this tap, at the stop's own coordinates (cached corners are free).
+  const findBranch = async (s) => {
+    if (looks[s.id] && looks[s.id].busy) return;
+    setLooks((p) => ({ ...p, [s.id]: { busy: true } }));
+    try {
+      const pos = branchPos(s);
+      const { res } = await hubPlacesNearby({ ...pos, mode: "cost_shops", query: "", wider: false });
+      if (res && res.status === "capped") { setLooks((p) => ({ ...p, [s.id]: { msg: "Monthly lookup limit reached. Pick the shop and type the branch." } })); return; }
+      if (!res || !Array.isArray(res.candidates)) { setLooks((p) => ({ ...p, [s.id]: { msg: (res && res.reason) || "Shop search is unavailable right now." } })); return; }
+      const places = res.candidates.filter((c) => c && typeof c === "object").map((c) => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
+      const results = rankCaptureShops(places, catalogue, "", pos, 300).filter((c) => captureCoordinates(c)).map((c) => {
+        const p = capturePlace(c, allExpenses, catalogue);
+        const inf = inferCategory(p.shop, allExpenses, c.place_types || [], validCats);
+        return { shop: p.shop, branch: p.place_name || "", place_id: p.place_id, lat: c.lat, lng: c.lng, _d: c.distance_m, known: c.known, cat: inf && inf.category };
+      });
+      setLooks((p) => ({ ...p, [s.id]: { results, msg: results.length ? "" : "No shops found within 300 m of this stop." } }));
+      setOpenList((p) => ({ ...p, [s.id]: true }));
+    } catch (e) {
+      setLooks((p) => ({ ...p, [s.id]: { msg: e && e.blocked ? "Shop search is offline." : "Couldn't search nearby shops." } }));
+    }
+  };
   const doLog = async (s) => {
     const dr = draftOf(s), amt = parseInt(dr.amount, 10);
     if (busyId || !dr.shop || !(amt > 0)) return;
     setBusyId(s.id); setErr("");
-    const res = await onLog(s, { shop: dr.shop, amount: amt, category: catOf(dr.shop) || s.category || "Other" });
+    const branch = String(dr.branch || "").trim();
+    const res = await onLog(s, { shop: dr.shop, amount: amt, category: catOf(dr.shop) || dr.cat || s.category || "Other", place_name: branch || null, place_id: branch ? dr.place_id : null });
     setBusyId(null);
     if (!res || !res.ok) { setErr(res && res.msg ? res.msg : "Couldn't save that one."); return; }
+    // A saved outlet counts the visit. A new one is kept only because you picked or typed it,
+    // and only if the tick box stayed on. Lookup results keep the shop's own coordinates.
+    if (branch && (dr.bkind === "saved" || dr.saveBranch !== false)) {
+      const at = captureCoordinates(branchPos({ lat: dr.blat, lng: dr.blng })) ? { lat: dr.blat, lng: dr.blng } : branchPos(s);
+      saveBranch({ region: s.region || currency, shop: dr.shop, branch, place_id: dr.place_id || null, ...at, source: dr.bkind === "lookup" ? "capture" : "stop" });
+    }
     const sp = spotFor(s, dr.shop);
     if (sp && sp.area && dr.remember !== false) onRemember(s, dr.shop, sp.area);
     setFadingId(s.id); setTimeout(() => setFadingId(null), 300);
   };
   const logBtn = { flex: 1, padding: "9px 6px", borderRadius: 9, border: "none", cursor: "pointer", fontSize: 12, fontWeight: 700, color: "#fff", fontFamily: "inherit", background: `linear-gradient(135deg,${theme.primary},${theme.accent})` };
   const dropBtn = { padding: "9px 12px", borderRadius: 9, cursor: "pointer", fontSize: 12, fontWeight: 600, color: theme.textMuted, background: "transparent", border: `1px solid ${theme.cardBorder}`, fontFamily: "inherit" };
+  const linkBtn = { border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.primary, borderRadius: 7, padding: "5px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", minHeight: 30 };
+  const optBtn = (on) => ({ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left", fontFamily: "inherit", color: theme.text, background: on ? theme.primaryGlow : "transparent", border: `1px solid ${on ? theme.primary : theme.cardBorder}`, borderRadius: 9, padding: "7px 10px", marginBottom: 5, cursor: "pointer", minHeight: 42 });
   return (
     <Modal sheet onClose={onClose}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 14 }}>
@@ -2172,35 +2348,62 @@ function StopsPanel({ stops, pins, shopAreas = {}, onRemember, onLog, onDismiss,
       <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "62vh", overflowY: "auto" }}>
         {stops.map((s) => {
           const dr = draftOf(s), busy = busyId === s.id, amt = parseInt(dr.amount, 10);
-          const cat = catOf(dr.shop) || s.category;
+          const cat = catOf(dr.shop) || dr.cat || s.category;
           const col = getCatColor(cat);
           const ready = !!dr.shop && amt > 0;
           const dup = ready && onCheckDup ? onCheckDup(s, dr.shop, amt) : null;
           const near = s.pinned ? null : nearestShopPin(s, pins);
+          const saved = nearBy[s.id] || [], look = looks[s.id] || {};
+          const choose = !dr.branch && saved.length > 1; // several saved outlets in reach: ask, never guess
+          const showList = choose || openList[s.id];
+          const hasBranch = !!String(dr.branch || "").trim();
+          const isNew = hasBranch && dr.bkind !== "saved";
           return (
-            <div key={s.id} className={fadingId === s.id ? "cm-fade-out" : undefined} style={{ borderRadius: 12, background: theme.inputBg, boxShadow: `inset 0 0 0 1px ${s.pinned ? theme.cardBorder : "rgba(245,158,11,0.35)"}`, padding: "11px 12px", opacity: busy ? 0.6 : 1 }}>
+            <div key={s.id} className={fadingId === s.id ? "cm-fade-out" : undefined} style={{ borderRadius: 12, background: theme.inputBg, boxShadow: `inset 0 0 0 1px ${s.pinned || dr.bkind === "saved" ? theme.cardBorder : "rgba(245,158,11,0.35)"}`, padding: "11px 12px", opacity: busy ? 0.6 : 1 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 9 }}>
                 <span style={{ width: 30, height: 30, borderRadius: 9, background: `${col}22`, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16, flexShrink: 0 }}>{cat ? getCatIcon(cat) : "📍"}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 600, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.place || "Unknown stop"}</div>
+                  <div style={{ fontSize: 13.5, fontWeight: 600, color: "#fff", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{hasBranch ? dr.shop + " · " + dr.branch : (s.place || "Unknown stop")}</div>
                   <div style={{ fontSize: 10.5, color: theme.textDim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{stopDayLabel(s)} {hhmm(s.startedAt)}{s.endedAt ? "–" + hhmm(s.endedAt) : ""} · {stopMins(s)} min · {s.pinned ? "pinned shop" : (s.near ? "near " + s.near : stopCoords(s))}</div>
                 </div>
               </div>
-              {!s.pinned && (
-                <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: theme.textMuted, marginBottom: 7 }}>
-                  <a href={stopMapUrl(s)} target="_blank" rel="noopener noreferrer" style={{ border: `1px solid ${theme.cardBorder}`, color: theme.primary, borderRadius: 7, padding: "3px 9px", fontSize: 11, fontWeight: 600, textDecoration: "none", flexShrink: 0 }}>📍 Map ↗</a>
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{near ? `≈ ${near.d} m from ${near.shop}` : ""}</span>
-                  {near && dr.shop !== near.shop && <button onClick={() => setDraft(s, { shop: near.shop })} disabled={busy} style={{ border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.primary, borderRadius: 7, padding: "3px 9px", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", flexShrink: 0 }}>Use</button>}
+              {hasBranch && !showList && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 7, padding: "7px 9px", borderRadius: 9, background: isNew ? "rgba(245,158,11,0.08)" : "rgba(16,185,129,0.08)", border: `1px solid ${isNew ? "rgba(245,158,11,0.4)" : "rgba(16,185,129,0.35)"}` }}>
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: theme.textMuted }}>{dr.bkind === "saved" ? `Saved branch · ${dr.bd} m away` : dr.bkind === "lookup" ? `New branch · ${dr.bd} m away` : "New branch · typed by you"}</span>
+                  <button onClick={() => setOpenList((p) => ({ ...p, [s.id]: true }))} disabled={busy} style={linkBtn}>Change</button>
                 </div>
               )}
+              {showList && (
+                <div style={{ marginBottom: 7 }}>
+                  <div style={{ fontSize: 11, color: choose ? theme.warning : theme.textMuted, fontWeight: choose ? 700 : 500, marginBottom: 5 }}>{choose ? `${saved.length} saved branches are close together. Which one?` : "Which branch?"}</div>
+                  {saved.map((b) => <button key={b.id} onClick={() => pickBranch(s, b, "saved")} disabled={busy} style={optBtn(dr.bkind === "saved" && branchKey(b) === branchKey(dr))}><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 12.5, color: "#fff" }}>{b.shop}{b.branch ? " · " + b.branch : ""}</span><span style={{ fontSize: 10.5, color: theme.textMuted }}>{b._d} m · saved branch{b.visits > 1 ? ` · ${b.visits} visits` : ""}</span></span></button>)}
+                  {(look.results || []).filter((r) => !saved.some((b) => (r.place_id && b.place_id === r.place_id))).map((r, i) => <button key={(r.place_id || r.shop) + i} onClick={() => pickBranch(s, r, "lookup")} disabled={busy} style={optBtn(dr.bkind === "lookup" && dr.place_id && dr.place_id === r.place_id)}><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 12.5, color: "#fff" }}>{r.shop}{r.branch ? " · " + r.branch : ""}</span><span style={{ fontSize: 10.5, color: theme.textMuted }}>{r._d} m · {r.known ? "a shop you use · " : ""}not saved yet</span></span></button>)}
+                  <button onClick={() => clearBranch(s)} disabled={busy} style={optBtn(false)}><span style={{ fontSize: 12, color: theme.textMuted }}>None of these · pick the shop below</span></button>
+                </div>
+              )}
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: theme.textMuted, marginBottom: 7, flexWrap: "wrap" }}>
+                {!s.pinned && <a href={stopMapUrl(s)} target="_blank" rel="noopener noreferrer" style={{ border: `1px solid ${theme.cardBorder}`, color: theme.primary, borderRadius: 7, padding: "3px 9px", fontSize: 11, fontWeight: 600, textDecoration: "none", flexShrink: 0 }}>📍 Map ↗</a>}
+                {!look.results && <button onClick={() => findBranch(s)} disabled={busy || look.busy} style={linkBtn}>{look.busy ? "Searching…" : "Find branch nearby"}</button>}
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{look.msg || (!hasBranch && near ? `≈ ${near.d} m from ${near.shop}` : "")}</span>
+                {!hasBranch && near && dr.shop !== near.shop && <button onClick={() => setDraft(s, { shop: near.shop })} disabled={busy} style={{ ...linkBtn, flexShrink: 0 }}>Use</button>}
+              </div>
               <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-                <select value={dr.shop} onChange={(e) => setDraft(s, { shop: e.target.value })} disabled={busy} style={{ ...inputStyle, flex: 1, minWidth: 0, padding: "9px 10px", fontSize: 13 }}>
+                <select value={dr.shop} onChange={(e) => setDraft(s, { shop: e.target.value, ...(e.target.value !== dr.shop ? { branch: "", place_id: null, bkind: null, bd: null, cat: null } : {}) })} disabled={busy} style={{ ...inputStyle, flex: 1, minWidth: 0, padding: "9px 10px", fontSize: 13 }}>
                   <option value="">Which shop?</option>
                   {dr.shop && !shopList.some((sh) => sh.name === dr.shop) && <option value={dr.shop}>{dr.shop}</option>}
                   {shopList.map((sh) => <option key={sh.id} value={sh.name}>{sh.name}</option>)}
                 </select>
                 <input type="number" inputMode="numeric" value={dr.amount} onChange={(e) => setDraft(s, { amount: e.target.value })} placeholder={CUR.symbol + " amount"} disabled={busy} style={{ ...inputStyle, width: 118, flexShrink: 0, padding: "9px 10px", fontSize: 13, fontWeight: 600 }} />
               </div>
+              {dr.shop && dr.bkind !== "saved" && dr.bkind !== "lookup" && (
+                <input aria-label="Branch" value={dr.branch || ""} onChange={(e) => setDraft(s, { branch: e.target.value, place_id: null, bkind: e.target.value.trim() ? "typed" : null, blat: null, blng: null })} placeholder="Branch (optional), e.g. Station East Exit" disabled={busy} style={{ ...inputStyle, width: "100%", padding: "8px 10px", fontSize: 13, marginBottom: 6 }} />
+              )}
+              {isNew && (
+                <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5, color: theme.textMuted, marginBottom: 6, cursor: "pointer" }}>
+                  <input type="checkbox" checked={dr.saveBranch !== false} onChange={(e) => setDraft(s, { saveBranch: e.target.checked })} disabled={busy} style={{ margin: 0 }} />
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Save {dr.branch} as a {dr.shop} branch for next time</span>
+                </label>
+              )}
               {(() => {
                 const sp = spotFor(s, dr.shop); if (!sp) return null;
                 if (!sp.area) return <div style={{ fontSize: 10.5, color: theme.textDim, marginBottom: 6 }}>Spot not saved: {dr.shop} {sp.count ? `is in ${sp.count} areas` : "isn't in an area"} — add it in Areas to have stops here named.</div>;
@@ -2228,9 +2431,64 @@ function StopsPanel({ stops, pins, shopAreas = {}, onRemember, onLog, onDismiss,
   );
 }
 
+// Fill branches on past entries logged from a stop. Proposals only: nothing changes until you tap Fill.
+function BranchBackfillPanel({ proposals, onDone, onClose }) {
+  const { theme, inputStyle } = useTheme();
+  const [list] = useState(proposals);
+  const [picks, setPicks] = useState(() => Object.fromEntries(proposals.map((p) => [p.id, p.pick])));
+  const [on, setOn] = useState(() => Object.fromEntries(proposals.map((p) => [p.id, p.pick != null])));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const chosen = list.filter((p) => on[p.id] && picks[p.id] != null);
+  const fill = async () => {
+    if (busy || !chosen.length) return;
+    setBusy(true); setMsg("");
+    let done = 0, failed = 0;
+    for (const p of chosen) {
+      const b = p.options[picks[p.id]];
+      const res = await writeThrough({ table: "cost_management_expenses", op: "update", row: { place_name: b.branch || null, place_id: b.place_id || null }, match: { id: p.id } });
+      if (res && res.ok) done += 1; else failed += 1;
+    }
+    setBusy(false);
+    setMsg(`Filled ${done} ${done === 1 ? "entry" : "entries"}${failed ? ` · ${failed} couldn't be saved` : ""}.`);
+    onDone && onDone();
+  };
+  return (
+    <Modal sheet onClose={onClose}>
+      <div style={{ fontSize: 15, fontWeight: 700, color: "#fff", marginBottom: 4 }}>Fill branches on past stop entries</div>
+      <div style={{ fontSize: 11.5, color: theme.textMuted, marginBottom: 12, lineHeight: 1.5 }}>Entries you logged from a stop with only the shop name. Each is matched by day, shop and log time to one stop, and that stop to a saved branch within {BRANCH_MATCH_M} m. Nothing changes until you tap Fill.</div>
+      {!list.length && <div style={{ fontSize: 12.5, color: theme.textMuted, padding: "10px 0" }}>Nothing to fill yet. Save a few branches first (Find near me, or a branch picked on a stop), then check again.</div>}
+      <div style={{ display: "flex", flexDirection: "column", gap: 7, maxHeight: "55vh", overflowY: "auto" }}>
+        {list.map((p) => (
+          <label key={p.id} style={{ display: "flex", gap: 9, alignItems: "flex-start", background: theme.inputBg, borderRadius: 10, padding: "9px 11px", cursor: "pointer" }}>
+            <input type="checkbox" checked={!!on[p.id]} disabled={busy || picks[p.id] == null} onChange={(e) => setOn((o) => ({ ...o, [p.id]: e.target.checked }))} style={{ margin: "3px 0 0", width: 18, height: 18 }} />
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, color: "#fff" }}><span style={{ overflowWrap: "anywhere" }}>{p.expense.shop}</span><b>{fmt(Number(p.expense.amount))}</b></span>
+              <span style={{ display: "block", fontSize: 10.5, color: theme.textDim }}>{p.expense.date} · stop {hhmm(p.stop.startedAt)}</span>
+              {p.options.length === 1
+                ? <span style={{ display: "block", fontSize: 11.5, color: theme.success, marginTop: 3 }}>→ {p.options[0].branch || "(no label)"} · {p.options[0]._d} m</span>
+                : <select aria-label={`Branch for ${p.expense.shop} ${p.expense.date}`} value={picks[p.id] == null ? "" : String(picks[p.id])} disabled={busy}
+                    onChange={(e) => { const v = e.target.value === "" ? null : Number(e.target.value); setPicks((x) => ({ ...x, [p.id]: v })); setOn((o) => ({ ...o, [p.id]: v != null })); }}
+                    style={{ ...inputStyle, marginTop: 5, padding: "7px 9px", fontSize: 13, width: "100%" }}>
+                    <option value="">{p.options.length} branches close together · which one?</option>
+                    {p.options.map((b, i) => <option key={b.id} value={i}>{b.branch || "(no label)"} · {b._d} m</option>)}
+                  </select>}
+            </span>
+          </label>
+        ))}
+      </div>
+      {msg && <div role="status" style={{ fontSize: 12, color: theme.success, marginTop: 10 }}>{msg}</div>}
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        {list.length > 0 && !msg && <button onClick={fill} disabled={busy || !chosen.length} style={{ flex: 1, padding: 11, borderRadius: 10, border: "none", cursor: chosen.length ? "pointer" : "not-allowed", opacity: chosen.length ? 1 : 0.5, fontSize: 13, fontWeight: 700, color: "#fff", fontFamily: "inherit", background: theme.primary }}>{busy ? "Filling…" : `Fill ${chosen.length} ${chosen.length === 1 ? "entry" : "entries"}`}</button>}
+        <button onClick={onClose} style={{ flex: list.length && !msg ? "none" : 1, padding: "11px 14px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.textMuted, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>{msg ? "Done" : "Close"}</button>
+      </div>
+    </Modal>
+  );
+}
+
 // Settings block: switch, thresholds, and a test stop (GPS dwell can't be waited out in a preview).
 function StopSettings() {
-  const { theme, inputStyle, labelStyle, categories, simulateStop, stopStatus, stopPins } = useTheme();
+  const { theme, inputStyle, labelStyle, categories, simulateStop, stopStatus, stopPins, openBranchBackfill } = useTheme();
   const [cfg, setCfgState] = useState(getStopCfg);
   const [history, setHistory] = useState(() => getStops().filter((s) => s.status !== "open").length);
   const [blocks, setBlocks] = useState(getStopBlocks);
@@ -2260,7 +2518,7 @@ function StopSettings() {
         </div>
         <button onClick={() => save({ enabled: !cfg.enabled })} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", borderRadius: 999, padding: "6px 13px", fontSize: 11.5, fontWeight: 700, flexShrink: 0, background: cfg.enabled ? theme.primary : theme.inputBg, color: cfg.enabled ? "#fff" : theme.textMuted, boxShadow: cfg.enabled ? "none" : `inset 0 0 0 1px ${theme.cardBorder}` }}>{cfg.enabled ? "On" : "Off"}</button>
       </div>
-      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "8px 0 12px", lineHeight: 1.5 }}>Names come from your pinned spots and triggers only — no place lookups, so this adds nothing to the Google bill. Unrecognised stops show their coordinates and you pick the shop.</div>
+      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "8px 0 12px", lineHeight: 1.5 }}>Names come from your pinned spots, triggers and saved branches — no automatic place lookups, so this adds nothing to the Google bill. A stop at one saved branch is named with it; several close together and it asks. Unrecognised stops show their coordinates; "Find branch nearby" looks up shops only when you tap it.</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 12 }}>
         <div><span style={labelStyle}>Default stay</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="0" value={cfg.defaultMinutes} onChange={(e) => save({ defaultMinutes: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>min</span></div></div>
         <div><span style={labelStyle}>Same-place radius</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="20" value={cfg.radius} onChange={(e) => save({ radius: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>m</span></div></div>
@@ -2292,6 +2550,7 @@ function StopSettings() {
       </div>
       <div style={{ display: "flex", gap: 7, flexWrap: "wrap", alignItems: "center" }}>
         <button onClick={simulateStop} style={{ border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: "#fff", borderRadius: 10, padding: "8px 13px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", gap: 6 }}><Icon name="crosshair" size={13}/>Add a stop here now</button>
+        {openBranchBackfill && <button onClick={openBranchBackfill} title="Past entries logged from a stop with only the shop name" style={{ border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: "#fff", borderRadius: 10, padding: "8px 13px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Fill branches on past stop entries</button>}
         {history > 0 && <button onClick={clearHistory} style={{ border: "none", background: "none", color: theme.textDim, fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Clear {history} finished</button>}
         {stopStatus && <span style={{ fontSize: 11.5, color: theme.textMuted }}>{stopStatus}</span>}
       </div>
@@ -6724,7 +6983,7 @@ function FareBookView() {
 
 // ═══ PHASE C — Location-based Shop Capture + category inference ═══
 function ShopCaptureView({ allExpenses }) {
-  const { theme, inputStyle, labelStyle, supabase, fetchData, categories, currency, shops = [], stopPins = [] } = useTheme();
+  const { theme, inputStyle, labelStyle, supabase, fetchData, categories, currency, shops = [], stopPins = [], branchPins = [] } = useTheme();
   const [hubCalls, setHubCalls] = useState(null); // this month's count, as the hub reports it
   const [capped, setCapped] = useState(false);
   const [candSource, setCandSource] = useState(null);
@@ -6748,7 +7007,8 @@ function ShopCaptureView({ allExpenses }) {
     // instrument the cascade: which step produced this suggestion
     console.log(`[capture] cascade step ${inf.step} (${CASCADE_LABELS[inf.step]})`, { shop: name, ...inf });
     setInfer(inf); setSaved(false);
-    setForm({ ...place, category: inf.category, amount: "", date: ymdToday(), notes: "" });
+    // The outlet's own coordinates ride along so a confirmed pick can join the branch list.
+    setForm({ ...place, category: inf.category, amount: "", date: ymdToday(), notes: "", lat: candidate.lat, lng: candidate.lng });
   };
   const locate = async (query = "", wider = false) => {
     if (lookupBusy.current) return;
@@ -6764,7 +7024,7 @@ function ShopCaptureView({ allExpenses }) {
       const pos = { lat: fix.coords.latitude, lng: fix.coords.longitude };
       const radius = query ? (wider ? 3000 : 750) : 300;
       if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
-      const pins = capturePinCandidates(stopPins);
+      const pins = capturePinCandidates([...stopPins, ...branchPins]);
       const local = rankCaptureShops(pins, catalogue, query, pos, radius);
       setCands(local);
       if (local.length === 5 || navigator.onLine === false) {
@@ -6794,6 +7054,9 @@ function ShopCaptureView({ allExpenses }) {
       const res = await insertExpense({ region: currency, date: form.date, category: form.category,
         shop: form.shop.trim(), place_name: (form.place_name || "").trim() || null, place_id: form.place_id || null,
         amount: amt, notes: form.notes || "", expense_type: "normal", tags: "" });
+      // A shop you picked with a branch and a location becomes a saved outlet (your pick is the yes).
+      if (res.ok && (form.place_name || "").trim() && captureCoordinates(branchPos(form)))
+        saveBranch({ region: currency, shop: form.shop.trim(), branch: form.place_name.trim(), place_id: form.place_id || null, lat: form.lat, lng: form.lng, source: "capture" });
       if (res.ok) { setSaved(true); setForm(null); setCands(null); setInfer(null); setManualName(""); setSearch(null); setLocErr(""); }
     } finally { savingRef.current = false; setSaving(false); }
   };
@@ -6852,7 +7115,7 @@ function ShopCaptureView({ allExpenses }) {
             {stepBadge}
           </div>
           <label style={labelStyle}>Shop</label>
-          <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null })} style={{ ...inputStyle, marginBottom: 8 }}/>
+          <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null, lat: null, lng: null })} style={{ ...inputStyle, marginBottom: 8 }}/>
           <label style={labelStyle}>Place / branch (optional)</label>
           <input aria-label="Place / branch" value={form.place_name || ""} onChange={(e) => setForm({ ...form, place_name: e.target.value, place_id: null })} placeholder="e.g. Ageo Station East Exit" style={{ ...inputStyle, marginBottom: 8 }}/>
           <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>Confirm the place for this purchase. If it is missing, you can enter it here.</div>
@@ -7038,6 +7301,7 @@ function SvgDonut({ data, getColor, height = 140 }) {
 }
 function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData, catData, topShops, allExpenses }) {
   const { theme, getCatIcon, getCatColor, categories, shops, tags } = useTheme();
+  const byBranch = useMemo(() => branchBreakdown(filtered), [filtered]);
   const [timeRange, setTimeRange] = useState("monthly"); // monthly | weekly | daily | timeline (by filing time)
   const [span, setSpan] = useState("recent"); // recent | long | all — how far back the chart looks
   const isTimeline = timeRange === "timeline";
@@ -7455,6 +7719,27 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
           })}
         </div>
       </div>
+      {byBranch.length > 0 && (
+        <div style={{background:theme.cardBg,border:`1px solid ${theme.cardBorder}`,borderRadius:12,padding:"16px 14px",marginTop:12}}>
+          <h3 style={{fontSize:12,fontWeight:600,color:theme.textMuted,marginBottom:2,marginTop:0}}>Shops by branch</h3>
+          <div style={{fontSize:10.5,color:theme.textDim,marginBottom:10}}>Spend per branch · avg is per entry</div>
+          {byBranch.map((s) => {
+            const top = Math.max(...s.branches.map((b) => b.total), 1);
+            return (
+              <div key={s.shop} style={{marginBottom:12}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:12,color:"#fff",fontWeight:700}}>{s.shop}</span><span style={{fontSize:12,color:"#fff",fontWeight:700}}>{fmt(s.total)}</span></div>
+                {s.branches.map((b) => (
+                  <div key={b.name} style={{marginBottom:6}}>
+                    <div style={{display:"flex",justifyContent:"space-between",gap:8,marginBottom:2}}><span style={{fontSize:11,color:b.none?theme.textDim:theme.textMuted,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{b.name}</span><span style={{fontSize:11,color:"#fff",fontWeight:600,whiteSpace:"nowrap"}}>{fmt(b.total)}</span></div>
+                    <div style={{height:4,background:theme.inputBg,borderRadius:2}}><div style={{height:"100%",width:`${(b.total/top)*100}%`,background:b.none?theme.textDim:theme.primary,borderRadius:2}}/></div>
+                    <div style={{fontSize:9.5,color:theme.textDim,marginTop:2}}>{b.visits} {b.visits === 1 ? "entry" : "entries"} · avg {fmt(Math.round(b.total / b.visits))}</div>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }
