@@ -1081,15 +1081,36 @@ function App({ session, onSignOut, reminderScope }) {
   // in embedded previews — use a trigger Test button to simulate there.
   const posRef = useRef(null);
   const dwellRef = useRef({});
+  // GPS runs only while Cost is on screen, and only inside the tracking hours (Settings → Triggers),
+  // unless location reminders are set to work at any time. Both flags change rarely, so App
+  // re-renders only when one flips.
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => { const h = () => setPageVisible(document.visibilityState !== "hidden"); document.addEventListener("visibilitychange", h); return () => document.removeEventListener("visibilitychange", h); }, []);
+  const [trackActive, setTrackActive] = useState(() => trackingState(new Date(), getStopCfg().windows).active);
+  const [gpsWanted, setGpsWanted] = useState(true);
+  useEffect(() => {
+    const upd = () => {
+      const cfg = getStopCfg(), active = trackingState(new Date(), cfg.windows).active;
+      setTrackActive(active);
+      setGpsWanted(active || (!!cfg.remindersAnyTime && getStoredTriggers().some((tg) => tg.is_active && tg.lat != null && tg.lng != null)));
+    };
+    upd();
+    const iv = setInterval(upd, 30000);
+    window.addEventListener(STOPS_EVT, upd);
+    return () => { clearInterval(iv); window.removeEventListener(STOPS_EVT, upd); };
+  }, []);
+  const gpsOn = !loading && pageVisible && gpsWanted;
+  useEffect(() => {
+    if (!gpsOn || !("geolocation" in navigator)) { posRef.current = null; window.cm.pos = null; return; }
+    const watchId = navigator.geolocation.watchPosition(
+      (p) => { posRef.current = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }; window.cm.pos = posRef.current; },
+      () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
+    );
+    // A cleared watch leaves no stale fix behind: dwell timers restart from a fresh one.
+    return () => { navigator.geolocation.clearWatch(watchId); posRef.current = null; window.cm.pos = null; };
+  }, [gpsOn]);
   useEffect(() => {
     if (loading) return;
-    let watchId = null;
-    if ("geolocation" in navigator) {
-      watchId = navigator.geolocation.watchPosition(
-        (p) => { posRef.current = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, t: Date.now() }; window.cm.pos = posRef.current; },
-        () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 }
-      );
-    }
     const tick = () => {
       const now = new Date();
       const pos = posRef.current;
@@ -1123,7 +1144,7 @@ function App({ session, onSignOut, reminderScope }) {
     };
     tick();
     const iv = setInterval(tick, 15000);
-    return () => { if (watchId != null) navigator.geolocation.clearWatch(watchId); clearInterval(iv); };
+    return () => clearInterval(iv);
   }, [loading, locDismissed, currency]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const locAdd = async (t, amountOverride) => {
@@ -1142,8 +1163,11 @@ function App({ session, onSignOut, reminderScope }) {
   // Shipped file, never edited. It keeps its own watchPosition (a second watch, by design), writes
   // only hub tables, has no blocks, and feeds nothing into Cost's expense prompts. App only mounts
   // when signed in, so the unmount cleanup is the sign-out stop (the gate also stops it on SIGNED_OUT).
+  // It runs only while Cost is on screen and inside the tracking hours: started and stopped from
+  // here (its own resume rule continues a visit after a short break), the file itself untouched.
+  const hubOn = pageVisible && trackActive;
   useEffect(() => {
-    if (loading || !window.AkatsukiLocation || window.cm.hubLoc) return;
+    if (loading || !hubOn || !window.AkatsukiLocation || window.cm.hubLoc) return;
     // R018 step 2b · quiet self-check: last/first visit events and last error go to localStorage,
     // read back by the #hubreport sheet. No visible UI.
     const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify({ ...v, at: new Date().toISOString(), build: "v59" })); } catch (e) {} };
@@ -1166,7 +1190,7 @@ function App({ session, onSignOut, reminderScope }) {
       try { const o = JSON.parse(localStorage.getItem("cm_hubloc_fg") || "null") || { since: new Date().toISOString(), min: 0, days: {} }; const d = ymdToday(); o.min += 1; o.days[d] = (o.days[d] || 0) + 1; localStorage.setItem("cm_hubloc_fg", JSON.stringify(o)); } catch (e) {}
     }, 60000);
     return () => { clearInterval(fg); if (window.cm.hubLoc) { window.cm.hubLoc.stop(); window.cm.hubLoc = null; } };
-  }, [loading]);
+  }, [loading, hubOn]);
 
   // ── #hubreport: a hidden sheet (open the app with #hubreport at the end of the address) that
   // assembles the R018 step 2b reply from the self-check keys and the hub view, with a Copy button.
@@ -1286,6 +1310,8 @@ function App({ session, onSignOut, reminderScope }) {
     const tick = () => {
       const cfg = getStopCfg();
       if (!cfg.enabled) return;
+      // Outside the tracking hours nothing new starts; an open stop keeps its last-seen end.
+      if (!trackingState(new Date(), cfg.windows).active) { stopRef.current = { anchor: null, since: 0, id: null, miss: 0, lastEnd: 0 }; return; }
       const pos = posRef.current;
       // Stale or sloppy fixes are skipped, not trusted: a phone in a pocket that stops
       // reporting must not keep accruing dwell, and a 200 m indoor fix says nothing.
@@ -2113,7 +2139,36 @@ const STOP_CFG_DEFAULT = { enabled: true, defaultMinutes: 4, radius: 70, perCat:
 // you pay FOR, not places a dwell means anything, so they stay off unless switched on.
 const stopCatOn = (name, cfg) => { const o = (cfg.cats || {})[name]; return o == null ? STOP_CAT_SEED[name] != null : !!o; };
 const getStopCfg = () => { try { return { ...STOP_CFG_DEFAULT, ...(JSON.parse(localStorage.getItem(STOP_CFG_KEY)) || {}) }; } catch (e) { return { ...STOP_CFG_DEFAULT }; } };
-const setStopCfg = (c) => { try { localStorage.setItem(STOP_CFG_KEY, JSON.stringify(c)); } catch (e) {} enqueue({ table: "cost_management_stop_settings", op: "upsert", row: { cfg: c, updated_at: new Date().toISOString() }, onConflict: "user_id" }); };
+const setStopCfg = (c) => { try { localStorage.setItem(STOP_CFG_KEY, JSON.stringify(c)); } catch (e) {} window.dispatchEvent(new Event(STOPS_EVT)); enqueue({ table: "cost_management_stop_settings", op: "upsert", row: { cfg: c, updated_at: new Date().toISOString() }, onConflict: "user_id" }); };
+// ── Tracking hours (Dec 13): daily windows when Cost may use GPS for stops. Outside them the
+// GPS watch is cleared and both stop detectors rest; no windows = always on (the old behaviour).
+// Local device time. A window may run past midnight (22:00–02:00). The end minute is excluded.
+const hhmmMin = (v) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(v || "").trim()); if (!m) return null; const h = +m[1], mi = +m[2]; return h < 24 && mi < 60 ? h * 60 + mi : null; };
+const trackWindows = (list) => (Array.isArray(list) ? list : []).map((w) => ({ start: w && w.start, end: w && w.end, s: hhmmMin(w && w.start), e: hhmmMin(w && w.end) })).filter((w) => w.s != null && w.e != null && w.s !== w.e);
+// → { always, active, until (Date the current window ends), next (Date the next one starts) }
+function trackingState(now, list) {
+  const wins = trackWindows(list);
+  if (!wins.length) return { always: true, active: true, until: null, next: null };
+  const mins = now.getHours() * 60 + now.getMinutes();
+  const at = (dayOffset, m) => { const d = new Date(now); d.setDate(d.getDate() + dayOffset); d.setHours(Math.floor(m / 60), m % 60, 0, 0); return d; };
+  let until = null, next = null;
+  for (const w of wins) {
+    const inside = w.s < w.e ? (mins >= w.s && mins < w.e) : (mins >= w.s || mins < w.e);
+    if (inside) { const end = at(w.s < w.e || mins < w.e ? 0 : 1, w.e); if (!until || end > until) until = end; }
+    const start = at(w.s > mins ? 0 : 1, w.s);
+    if (!next || start < next) next = start;
+  }
+  // Back-to-back windows (12:00–14:00 + 14:00–15:00) read as one stretch.
+  for (let guard = 0; until && guard < wins.length; guard++) {
+    const um = until.getHours() * 60 + until.getMinutes();
+    const follow = wins.find((w) => w.s === um);
+    if (!follow) break;
+    const end = new Date(until); end.setHours(Math.floor(follow.e / 60), follow.e % 60, 0, 0); if (end <= until) end.setDate(end.getDate() + 1);
+    until = end;
+  }
+  return { always: false, active: !!until, until, next: until ? null : next };
+}
+const trackingLabel = (st) => (st.always ? "Always on · no hours set" : st.active ? "Tracking until " + hhmm(st.until.getTime()) : "Paused until " + hhmm(st.next.getTime()));
 const stopMinutesFor = (cat, cfg) => {
   const per = cfg.perCat || {};
   if (cat && per[cat] != null && per[cat] !== "") return Math.max(0, Number(per[cat]));
@@ -2504,6 +2559,11 @@ function StopSettings() {
   useEffect(() => { const h = () => setBlocks(getStopBlocks()); window.addEventListener(STOPS_EVT, h); return () => window.removeEventListener(STOPS_EVT, h); }, []);
   useEffect(() => { const h = () => setHistory(getStops().filter((s) => s.status !== "open").length); window.addEventListener(STOPS_EVT, h); return () => window.removeEventListener(STOPS_EVT, h); }, []);
   const save = (patch) => { const n = { ...cfg, ...patch }; setCfgState(n); setStopCfg(n); };
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => { const iv = setInterval(() => setClock(Date.now()), 30000); return () => clearInterval(iv); }, []);
+  const wins = Array.isArray(cfg.windows) ? cfg.windows : [];
+  const track = trackingState(new Date(clock), wins);
+  const setWin = (i, patch) => save({ windows: wins.map((w, j) => (j === i ? { ...w, ...patch } : w)) });
   const savePer = (cat, v) => { const per = { ...(cfg.perCat || {}) }; if (v === "" || v == null) delete per[cat]; else per[cat] = Math.max(0, Number(v)); save({ perCat: per }); };
   const saveCat = (cat, on) => { const cats = { ...(cfg.cats || {}) }; if (on === (STOP_CAT_SEED[cat] != null)) delete cats[cat]; else cats[cat] = on; save({ cats }); };
   const clearHistory = () => writeStops(getStops().filter((s) => s.status === "open"));
@@ -2515,6 +2575,7 @@ function StopSettings() {
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff" }}>Stop logging</div>
           <div style={{ fontSize: 11, color: theme.textDim }}>Notices where you stay put, then waits for you to fill in the amount.</div>
+          {cfg.enabled && <div style={{ fontSize: 11, fontWeight: 600, color: track.active ? theme.success : theme.warning, marginTop: 2 }}>{trackingLabel(track)}</div>}
         </div>
         <button onClick={() => save({ enabled: !cfg.enabled })} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", borderRadius: 999, padding: "6px 13px", fontSize: 11.5, fontWeight: 700, flexShrink: 0, background: cfg.enabled ? theme.primary : theme.inputBg, color: cfg.enabled ? "#fff" : theme.textMuted, boxShadow: cfg.enabled ? "none" : `inset 0 0 0 1px ${theme.cardBorder}` }}>{cfg.enabled ? "On" : "Off"}</button>
       </div>
@@ -2522,6 +2583,28 @@ function StopSettings() {
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 12 }}>
         <div><span style={labelStyle}>Default stay</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="0" value={cfg.defaultMinutes} onChange={(e) => save({ defaultMinutes: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>min</span></div></div>
         <div><span style={labelStyle}>Same-place radius</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="20" value={cfg.radius} onChange={(e) => save({ radius: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>m</span></div></div>
+      </div>
+      <span style={labelStyle}>Tracking hours</span>
+      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "-2px 0 8px", lineHeight: 1.5 }}>GPS is used only inside these daily hours, and only while Cost is open on screen. Outside them, stops aren't noticed. Leave empty to track whenever Cost is open.</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 8 }}>
+        {wins.map((w, i) => (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <input type="time" aria-label={`Tracking from, hours ${i + 1}`} value={w.start || ""} onChange={(e) => setWin(i, { start: e.target.value })} style={{ ...inputStyle, width: 112, padding: "7px 9px", fontSize: 16 }}/>
+            <span style={{ fontSize: 12, color: theme.textMuted }}>to</span>
+            <input type="time" aria-label={`Tracking until, hours ${i + 1}`} value={w.end || ""} onChange={(e) => setWin(i, { end: e.target.value })} style={{ ...inputStyle, width: 112, padding: "7px 9px", fontSize: 16 }}/>
+            <button onClick={() => save({ windows: wins.filter((_, j) => j !== i) })} aria-label={`Remove hours ${i + 1}`} style={{ border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.textMuted, borderRadius: 9, width: 36, height: 36, fontSize: 16, cursor: "pointer", fontFamily: "inherit" }}>×</button>
+          </div>
+        ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <button onClick={() => save({ windows: [...wins, wins.length ? { start: "17:00", end: "20:00" } : { start: "12:00", end: "14:00" }] })} style={{ border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: "#fff", borderRadius: 10, padding: "8px 13px", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>+ Add hours</button>
+          <span style={{ fontSize: 11.5, color: track.active ? theme.success : theme.warning, fontWeight: 600 }}>{trackingLabel(track)}</span>
+        </div>
+        {wins.length > 0 && (
+          <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5, color: theme.textMuted, cursor: "pointer" }}>
+            <input type="checkbox" checked={!!cfg.remindersAnyTime} onChange={(e) => save({ remindersAnyTime: e.target.checked })} style={{ margin: 0 }}/>
+            <span>Keep location reminders working outside these hours (uses GPS whenever Cost is open)</span>
+          </label>
+        )}
       </div>
       <span style={labelStyle}>Which categories make a stop</span>
       <div style={{ fontSize: 10.5, color: theme.textDim, margin: "-2px 0 8px", lineHeight: 1.5 }}>Only shops in the categories switched on here can raise a stop. Standing still at a Housing or Medical spot means nothing, so those stay off.</div>
