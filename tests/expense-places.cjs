@@ -19,7 +19,7 @@ assert.equal(capturePlace({name:'FamilyMart'}, history).place_name, '');
 assert.equal(capturePlace({name:'FamilyMartial Arts'}, history).shop, 'FamilyMartial Arts');
 assert.equal(expenseShopLabel({shop:'FamilyMart', place_name:'FamilyMart'}), 'FamilyMart');
 assert.equal(expenseShopLabel({shop:'Old shop'}), 'Old shop');
-let state=[], cursor=0, writes=[], outcome={ok:true}, resolveSave;
+let state=[], cursor=0, writes=[], outcome={ok:true}, resolveSave; const savedBranches=[];
 const theme = new Proxy({}, {get:()=> '#888888'});
 Object.assign(context, {
   require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
@@ -28,6 +28,7 @@ Object.assign(context, {
   useMemo:fn=>fn(), useTheme:()=>({theme,inputStyle:{},labelStyle:{},fetchData(){},categories:[{name:'Food'}],currency:'JPY'}),
   useExpenseMutations:()=>({insertExpense:async row=>{writes.push(row);return resolveSave ? new Promise(r=>resolveSave=r) : outcome;},modals:null}),
   inferCategory:()=>({category:'Food',step:1}),CASCADE_LABELS:{1:'history'},ymdToday:()=> '2026-11-11',CUR:{symbol:'¥'},Icon:()=>null,
+  saveBranch:b=>{savedBranches.push(b);return b;}, branchPos:p=>({lat:p.lat==null?NaN:Number(p.lat),lng:p.lng==null?NaN:Number(p.lng)}),
   hubPlacesNearby:async()=>({http:200,res:{status:'fetched',candidates:[candidate]}}),
   navigator:{onLine:true,geolocation:{getCurrentPosition:fn=>fn({coords:{latitude:1,longitude:1}})}}
 });
@@ -45,6 +46,9 @@ function amount(value){find(n=>n.type==='input'&&n.props.type==='number').props.
  amount('178');const save=button('Add expense');resolveSave=true;const pending=save.props.onClick();
  await save.props.onClick();assert.equal(writes.length,1,'double-tap only writes once');resolveSave({ok:true});await pending;resolveSave=null;
  assert.equal(writes[0].shop,'FamilyMart');assert.equal(writes[0].place_name,'Ageo East Exit');assert.equal(writes[0].place_id,'branch-a');
+ // The confirmed pick joins the branch list with the outlet's own coordinates.
+ assert.equal(savedBranches.length,1);assert.equal(savedBranches[0].shop,'FamilyMart');assert.equal(savedBranches[0].branch,'Ageo East Exit');
+ assert.equal(savedBranches[0].place_id,'branch-a');assert.equal(savedBranches[0].lat,1.0001);assert.equal(savedBranches[0].source,'capture');
  await select();field('Place / branch').props.onChange({target:{value:'My nearby branch'}});amount('200');outcome={ok:false,error:'offline disabled'};await button('Add expense').props.onClick();
  assert.equal(field('Place / branch').props.value,'My nearby branch','failed save retains draft');assert.equal(writes.at(-1).place_id,null);
  outcome={ok:true,queued:true};await button('Add expense').props.onClick();assert.equal(writes.at(-1).place_name,'My nearby branch');
