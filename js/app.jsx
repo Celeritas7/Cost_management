@@ -1505,7 +1505,7 @@ function App({ session, onSignOut, reminderScope }) {
           <div style={{display:"flex",alignItems:"center",gap:10,minWidth:0}}><img src="icons/icon.svg" alt="" width="30" height="30" style={{borderRadius:8,display:"block",flexShrink:0}}/><h1 style={{fontSize:18,fontWeight:700,color:"#fff",margin:0,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>Cost Management</h1></div>
           <div style={{display:"flex",gap:4,flexWrap:isMobile?"nowrap":"wrap",alignItems:"center",flexShrink:0}}>
             {(isMobile ? navTabs.filter(t => t.id === "settings") : navTabs).map(tab => (
-              <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{...pillStyle(view===tab.id || (tab.id==="transactions" && view==="calendar")),padding:"5px 11px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}><Icon name={tab.icon} size={15}/>{isMobile && tab.id==="settings" ? "" : tab.label}{tab.id==="settings" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{background:"#f59e0b",color:"#1a1000",fontSize:9,fontWeight:800,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{pendingSpots}</span>}</button>
+              <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{...pillStyle(view===tab.id || (tab.id==="transactions" && HISTORY_VIEWS.includes(view))),padding:"5px 11px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}><Icon name={tab.icon} size={15}/>{isMobile && tab.id==="settings" ? "" : tab.label}{tab.id==="settings" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{background:"#f59e0b",color:"#1a1000",fontSize:9,fontWeight:800,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{pendingSpots}</span>}</button>
             ))}
             {!isMobile && regionPending.length>0 && (
               <button onClick={() => setView("outstanding")} title="Outstanding payments" style={{...pillStyle(view==="outstanding"),padding:"5px 9px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="inbox" size={15}/><span style={{background:theme.danger,color:"#fff",fontSize:9,fontWeight:700,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{regionPending.length}</span></button>
@@ -1537,18 +1537,19 @@ function App({ session, onSignOut, reminderScope }) {
         </div>
 
         {/* Filters */}
-        {(view === "overview" || view === "transactions" || view === "calendar") && (
+        {(view === "overview" || HISTORY_VIEWS.includes(view)) && (
           <div style={{padding:"10px 16px",maxWidth:1080,margin:"0 auto",boxSizing:"border-box",display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
-            {(view === "transactions" || view === "calendar") && (
+            {HISTORY_VIEWS.includes(view) && (
               <div style={{display:"flex",gap:3,padding:3,background:theme.cardBg,borderRadius:10,border:`1px solid ${theme.cardBorder}`}}>
-                <button onClick={() => setView("transactions")} style={{padding:"3px 12px",fontSize:11,fontWeight:600,borderRadius:7,border:"none",cursor:"pointer",fontFamily:"inherit",background:view==="transactions"?theme.primaryGlow:"transparent",color:view==="transactions"?"#fff":theme.textMuted}}>List</button>
-                <button onClick={() => setView("calendar")} style={{padding:"3px 12px",fontSize:11,fontWeight:600,borderRadius:7,border:"none",cursor:"pointer",fontFamily:"inherit",background:view==="calendar"?theme.primaryGlow:"transparent",color:view==="calendar"?"#fff":theme.textMuted}}>Calendar</button>
+                {[["transactions","List"],["calendar","Calendar"],["meals","Meals"],["missing","Missing"]].map(([id, label]) => (
+                  <button key={id} onClick={() => setView(id)} aria-pressed={view===id} style={{padding:"3px 12px",fontSize:11,fontWeight:600,borderRadius:7,border:"none",cursor:"pointer",fontFamily:"inherit",background:view===id?theme.primaryGlow:"transparent",color:view===id?"#fff":theme.textMuted}}>{label}</button>
+                ))}
               </div>
             )}
             {shopFilter && view === "transactions" && <button onClick={() => setShopFilter(null)} title="Clear shop filter" style={{...pillStyle(true),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}>{shopFilter} <span style={{opacity:0.7}}>×</span></button>}
-            {view !== "calendar" && <button onClick={() => setFiltersOpen((o) => !o)} style={{...pillStyle(filtersOpen),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="chevronDown" size={12} style={{transform:filtersOpen?"rotate(180deg)":"none",transition:"transform .15s"}}/>Filters{(() => { const n = [catFilter,typeFilter,tagFilter].filter(f=>f!=="All").length + (allRegions?1:0); return n ? ` · ${n}` : ""; })()}</button>}
+            {(view === "overview" || view === "transactions") && <button onClick={() => setFiltersOpen((o) => !o)} style={{...pillStyle(filtersOpen),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="chevronDown" size={12} style={{transform:filtersOpen?"rotate(180deg)":"none",transition:"transform .15s"}}/>Filters{(() => { const n = [catFilter,typeFilter,tagFilter].filter(f=>f!=="All").length + (allRegions?1:0); return n ? ` · ${n}` : ""; })()}</button>}
             {filtersOpen && view === "transactions" && <button onClick={() => setAllRegions((a) => !a)} title="Include entries from every region" style={{...pillStyle(allRegions),padding:"4px 10px",fontSize:11,whiteSpace:"nowrap"}}>All regions</button>}
-            {filtersOpen && view !== "calendar" && <>
+            {filtersOpen && (view === "overview" || view === "transactions") && <>
             <select value={yearFilter} onChange={e => setYearFilter(e.target.value)} style={{background:theme.inputBg,border:`1px solid ${theme.inputBorder}`,color:theme.text,padding:"4px 8px",borderRadius:6,fontSize:11}}>
               <option value="All">All Years</option>
               {years.map(y => <option key={y} value={y}>{y}</option>)}
@@ -1584,6 +1585,10 @@ function App({ session, onSignOut, reminderScope }) {
             <OverviewView {...{filtered,totalSpend,monthlyAvg,dailyAvg,monthlyData,catData,topShops}} allExpenses={RAW} />
           ) : view === "calendar" ? (
             <CalendarView allExpenses={RAW} shopFilter={shopFilter} setShopFilter={setShopFilter} catFilter={catFilter} setCatFilter={setCatFilter} categories={categories} />
+          ) : view === "meals" ? (
+            <MealCalendarView allExpenses={RAW} />
+          ) : view === "missing" ? (
+            <MissingEntriesView allExpenses={RAW} />
           ) : view === "transactions" ? (
             <TransactionsView pageTx={pageTx} txPage={txPage} setTxPage={setTxPage} txPages={txPages} />
           ) : view === "smart" || view === "farecalc" || view === "capture" ? (
@@ -1607,7 +1612,7 @@ function App({ session, onSignOut, reminderScope }) {
         {isMobile && !keyboardUp && (
           <nav style={{position:"fixed",left:0,right:0,bottom:0,zIndex:200,background:"rgba(10,10,18,0.94)",backdropFilter:"blur(14px) saturate(140%)",WebkitBackdropFilter:"blur(14px) saturate(140%)",borderTop:`1px solid ${theme.cardBorder}`,padding:"6px 6px calc(6px + env(safe-area-inset-bottom))",display:"grid",gridTemplateColumns:`repeat(${bottomTabs.length + 1 + (regionPending.length>0?1:0)}, 1fr)`,gap:2,boxShadow:"0 -6px 20px rgba(0,0,0,0.35)"}}>
             {bottomTabs.map(tab => {
-              const on = view===tab.id || (tab.id==="transactions" && view==="calendar");
+              const on = view===tab.id || (tab.id==="transactions" && HISTORY_VIEWS.includes(view));
               return (
                 <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,minHeight:52,border:"none",borderRadius:12,cursor:"pointer",fontFamily:"inherit",fontSize:10,fontWeight:600,background:on?theme.primaryGlow:"transparent",color:on?"#fff":theme.textMuted}}>
                   <Icon name={tab.icon} size={19}/>{tab.label}
@@ -2855,6 +2860,290 @@ function PrintSheet({ tasks = [], anchorDate, onClose }) {
   );
 }
 
+// ═══════════════════════════════════════════
+//  MEAL GAPS ENGINE (v100) · read-only. Builds the meal and train-fare calendars and the
+//  Missing Entries list from records the app already has: expenses, the home-cooked lunch
+//  marker, stops, hub visits, saved branches and pins. A gap means "no record explains this
+//  meal", never "money was spent": nothing here creates, changes or totals an expense, and it
+//  makes no paid lookup and starts no GPS.
+//  Until the owner confirms the rules, only explicit meal labels count (a Breakfast, Lunch,
+//  Snacks or Dinner tag on an expense, or the home-cooked lunch marker) and only completed
+//  days are judged. Each open decision is a setting in "Meal rules".
+// ═══════════════════════════════════════════
+const MEALS = ["breakfast", "lunch", "snacks", "dinner"];
+// History tab views: List and Calendar are the existing views; Meals and Missing are read-only.
+const HISTORY_VIEWS = ["transactions", "calendar", "meals", "missing"];
+const MEAL_NAME = { breakfast: "Breakfast", lunch: "Lunch", snacks: "Snacks", dinner: "Dinner" };
+// Meal windows in Japan time, minutes after midnight. The end is the cutoff: after it the meal
+// counts as elapsed. Cutoffs only matter for today, and only with "Judge today" on.
+const MEAL_WINDOW = { breakfast: [360, 600], lunch: [660, 900], snacks: [900, 1080], dinner: [1080, 1380] };
+const MEAL_CFG_KEY = "cm_meal_rules", MEAL_CFG_EVT = "cm-meal-rules-changed";
+const MEAL_CFG_DEFAULT = { start: "", canteenLunch: false, canteenShop: "Company canteen", snacksDaily: false, includeToday: false };
+const getMealCfg = () => { try { return { ...MEAL_CFG_DEFAULT, ...(JSON.parse(localStorage.getItem(MEAL_CFG_KEY)) || {}) }; } catch (e) { return { ...MEAL_CFG_DEFAULT }; } };
+const setMealCfg = (c) => { try { localStorage.setItem(MEAL_CFG_KEY, JSON.stringify(c)); } catch (e) {} try { window.dispatchEvent(new Event(MEAL_CFG_EVT)); } catch (e) {} };
+const JST_MS = 9 * 3600000; // Japan has no daylight saving
+const jstYmd = (ms) => new Date(ms + JST_MS).toISOString().slice(0, 10);
+const jstMin = (ms) => { const d = new Date(ms + JST_MS); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const jstHHMM = (ms) => new Date(ms + JST_MS).toISOString().slice(11, 16);
+const jstNow = (ms = Date.now()) => ({ today: jstYmd(ms), nowMin: jstMin(ms) });
+const ymdAdd = (ymd, n) => new Date(Date.parse(ymd + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+const ymdValid = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || "")) && !isNaN(Date.parse(s + "T00:00:00Z"));
+function ymdRange(from, to) { const out = []; if (!ymdValid(from) || !ymdValid(to)) return out; for (let d = from; d <= to && out.length < 1500; d = ymdAdd(d, 1)) out.push(d); return out; }
+const ymdWeekday = (ymd) => new Date(ymd + "T00:00:00Z").getUTCDay(); // 0 = Sunday
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const ymdLabel = (ymd) => `${WEEKDAY_SHORT[ymdWeekday(ymd)]} ${Number(ymd.slice(8, 10))} ${MONTH_SHORT[Number(ymd.slice(5, 7)) - 1]}`;
+const mealText = (v) => String(v || "").normalize("NFKC").trim().toLowerCase();
+// Explicit meal labels: a tag on the expense. Japanese words count too.
+const MEAL_TAG = { breakfast: "breakfast", lunch: "lunch", snack: "snacks", snacks: "snacks", dinner: "dinner", "朝食": "breakfast", "朝ごはん": "breakfast", "昼食": "lunch", "昼ごはん": "lunch", "間食": "snacks", "おやつ": "snacks", "夕食": "dinner", "晩ごはん": "dinner" };
+function mealOfRow(r) {
+  for (const t of String((r && r.tags) || "").split(",")) { const m = MEAL_TAG[mealText(t)]; if (m) return m; }
+  return null;
+}
+const MEAL_FOOD_CATS = new Set(["restaurant", "café", "cafe", "convenience", "konbini", "コンビニ", "food", "dining out"]);
+const MEAL_ONLINE_RE = /amazon|rakuten|楽天|yahoo|mercari|メルカリ|online|uber ?eats|出前館|demae/i;
+const isOnlineRow = (r) => MEAL_ONLINE_RE.test(String((r && r.shop) || "")) || /(^|,)\s*online\s*(,|$)/i.test(String((r && r.tags) || ""));
+const isFareRow = (r) => String((r && r.category) || "") === "Transportation";
+const isFoodRow = (r) => !isOnlineRow(r) && !isFareRow(r) && (MEAL_FOOD_CATS.has(mealText(r.category)) || /(^|,)\s*(food|dining out)\s*(,|$)/i.test(String(r.tags || "")));
+const isCanteenRow = (r, cfg) => !!(cfg && cfg.canteenShop) && mealText(r.shop) === mealText(cfg.canteenShop);
+const rowsTotal = (rows) => rows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+// Tracking start when the owner has not chosen one: the first day with a meal label or a
+// home/skipped marker, otherwise the first day of the current month.
+function mealDefaultStart(expenses, statuses, today) {
+  const dates = [...(expenses || []).filter((r) => mealOfRow(r)).map((r) => r.date), ...(statuses || []).map((s) => s.date)].filter(ymdValid).sort();
+  return dates[0] && dates[0] <= today ? dates[0] : today.slice(0, 8) + "01";
+}
+// statuses: [{ date, meal, status: "home" | "skipped" }]. Today only "home" lunch exists (the
+// existing marker); "skipped" is already understood so the saving step can add it later.
+// Cell states: recorded · home · skipped · review · missing · pending · optional · before · future
+function mealDays({ expenses = [], statuses = [], cfg = MEAL_CFG_DEFAULT, today, nowMin = 0, from, to }) {
+  const start = ymdValid(cfg.start) ? cfg.start : mealDefaultStart(expenses, statuses, today);
+  const byDate = new Map();
+  (expenses || []).forEach((r) => { if (!ymdValid(r.date)) return; const l = byDate.get(r.date) || []; l.push(r); byDate.set(r.date, l); });
+  const st = new Map();
+  (statuses || []).forEach((s) => { if (s && MEALS.includes(s.meal) && ymdValid(s.date)) st.set(s.date + "|" + s.meal, s.status); });
+  return ymdRange(from, to).map((date) => {
+    const rows = (byDate.get(date) || []).filter((r) => !isFareRow(r));
+    const used = new Set();
+    const meals = {};
+    MEALS.forEach((meal) => {
+      const labelled = rows.filter((r) => mealOfRow(r) === meal);
+      labelled.forEach((r) => used.add(r));
+      const canteen = meal === "lunch" ? rows.filter((r) => !mealOfRow(r) && isCanteenRow(r, cfg)) : [];
+      const mark = st.get(date + "|" + meal) || null;
+      const elapsed = date < today || (date === today && !!cfg.includeToday && nowMin >= MEAL_WINDOW[meal][1]);
+      const cell = { meal, state: "missing", rows: [], amount: 0, mark, canteen, note: "" };
+      if (date < start) { cell.state = "before"; meals[meal] = cell; return; }
+      if (date > today) { cell.state = "future"; meals[meal] = cell; return; }
+      const canteenCounts = cfg.canteenLunch && canteen.length > 0;
+      if (canteenCounts) canteen.forEach((r) => used.add(r));
+      const paid = labelled.length ? labelled : canteenCounts ? canteen : [];
+      if (paid.length && mark) {
+        Object.assign(cell, { state: "review", rows: paid, amount: rowsTotal(paid),
+          note: mark === "skipped" ? "A purchase is recorded but the meal is marked skipped" : "A purchase is recorded but the meal is marked home cooked" });
+      } else if (paid.length) {
+        Object.assign(cell, { state: "recorded", rows: paid, amount: rowsTotal(paid), via: labelled.length ? "label" : "canteen",
+          note: paid.length > 1 ? `${paid.length} receipts · one meal` : "" });
+      } else if (mark === "home" || mark === "skipped") {
+        cell.state = mark;
+      } else if (meal === "snacks" && !cfg.snacksDaily) {
+        cell.state = "optional";
+      } else {
+        cell.state = elapsed ? "missing" : "pending";
+      }
+      meals[meal] = cell;
+    });
+    const unassigned = rows.filter((r) => !used.has(r) && !mealOfRow(r) && isFoodRow(r));
+    return { date, weekday: ymdWeekday(date), meals, unassigned, rows, start };
+  });
+}
+// One gap per elapsed meal no record explains, plus the conflicts that need the owner.
+function mealGaps(days) {
+  const out = [];
+  (days || []).forEach((d) => MEALS.forEach((meal) => {
+    const c = d.meals[meal];
+    if (c && (c.state === "missing" || c.state === "review")) out.push({ id: d.date + "|" + meal, kind: "meal", date: d.date, meal, state: c.state, cell: c, day: d });
+  }));
+  return out;
+}
+const MEAL_STATE_WORD = { recorded: "Recorded", home: "Home cooked", skipped: "Skipped", review: "Needs review", missing: "Missing", pending: "Upcoming", optional: "Not expected", before: "Before tracking", future: "" };
+
+// ── Train fare. A leg is a Transportation expense named "A → B" (return legs are already
+// split out). A fare gap is flagged only when travel evidence asks for it: a journey back to
+// your usual station with no recorded way there, or a journey out with no way back that day or
+// the next. A day with cycling, a bus or any other travel entry is never flagged. Quiet days
+// produce nothing.
+const fareEnds = (r) => { const s = journeyStops(r.shop); return s.length >= 2 && s[0] !== s[s.length - 1] ? { from: s[0], to: s[s.length - 1] } : null; };
+function fareHome(legs) {
+  const n = new Map();
+  (legs || []).forEach((r) => { const e = fareEnds(r); if (!e) return; [e.from, e.to].forEach((x) => n.set(x, (n.get(x) || 0) + 1)); });
+  let best = null, bn = 0;
+  n.forEach((v, k) => { if (v > bn || (v === bn && best != null && k < best)) { best = k; bn = v; } });
+  return best;
+}
+function fareDays({ expenses = [], today, cfg = MEAL_CFG_DEFAULT, from, to }) {
+  const travel = (expenses || []).filter(isFareRow);
+  const legs = travel.filter(fareEnds);
+  const home = fareHome(legs);
+  const byDate = new Map(), otherByDate = new Map();
+  travel.forEach((r) => { const m = fareEnds(r) ? byDate : otherByDate; const l = m.get(r.date) || []; l.push(r); m.set(r.date, l); });
+  const arrives = (date, x) => (byDate.get(date) || []).some((r) => fareEnds(r).to === x);
+  const departs = (date, x) => (byDate.get(date) || []).some((r) => fareEnds(r).from === x);
+  const lastJudged = cfg.includeToday ? today : ymdAdd(today, -1);
+  return ymdRange(from, to).map((date) => {
+    const dayLegs = byDate.get(date) || [], other = otherByDate.get(date) || [];
+    const flags = [];
+    if (home && dayLegs.length && !other.length && date <= lastJudged) {
+      dayLegs.forEach((r) => {
+        const e = fareEnds(r);
+        if (e.to === home && e.from !== home && !arrives(date, e.from) && !arrives(ymdAdd(date, -1), e.from) && !flags.some((f) => f.station === e.from))
+          flags.push({ type: "outward", station: e.from, text: `Fare to ${e.from} may be missing`, reason: `You recorded ${e.from} → ${home} but no journey to ${e.from} that day or the day before.` });
+        const next = ymdAdd(date, 1);
+        if (e.from === home && e.to !== home && !departs(date, e.to) && next <= lastJudged && !departs(next, e.to) && !flags.some((f) => f.station === e.to))
+          flags.push({ type: "return", station: e.to, text: `Fare back from ${e.to} may be missing`, reason: `You recorded ${home} → ${e.to} but no journey from ${e.to} that day or the next.` });
+      });
+    }
+    return { date, weekday: ymdWeekday(date), legs: dayLegs, other, total: rowsTotal(dayLegs) + rowsTotal(other), flags, home };
+  });
+}
+function fareGaps(days) {
+  const out = [];
+  (days || []).forEach((d) => d.flags.forEach((f) => out.push({ id: d.date + "|fare|" + f.type + "|" + f.station, kind: "fare", date: d.date, meal: null, state: "missing", flag: f, day: d })));
+  return out;
+}
+
+// ── Same-day hints. Events come from the owner's own records only. Timed events (a stop or a
+// hub visit) are strong; an expense's entry time is weak; an untimed purchase at a known branch
+// or a station on a fare is weaker still. Online purchases are never a visit.
+const HINT_NAME_M = 120;
+function nameSpot(pos, namers) {
+  let best = null;
+  (namers || []).forEach((n) => {
+    if (!n || !n.area || !isFinite(n.lat) || !isFinite(n.lng)) return;
+    const d = distanceMeters(pos, { lat: n.lat, lng: n.lng });
+    if (d <= HINT_NAME_M && (!best || d < best.d)) best = { ...n, d };
+  });
+  return best;
+}
+// namers: [{ lat, lng, area, label }] built from pins, saved branches and named stops.
+function mealNamers({ pins = [], branches = [], stops = [] }) {
+  const out = [];
+  pins.forEach((p) => { const area = p.areaName || p.label || p.shop; if (area) out.push({ lat: Number(p.lat), lng: Number(p.lng), area, label: p.shop || p.label || area }); });
+  branches.forEach((b) => { if (b.shop) out.push({ lat: Number(b.lat), lng: Number(b.lng), area: b.branch ? `${b.shop} ${b.branch}` : b.shop, label: b.branch ? `${b.shop} · ${b.branch}` : b.shop }); });
+  stops.forEach((s) => { const area = s.near || s.place || s.shop; if (area) out.push({ lat: Number(s.lat), lng: Number(s.lng), area, label: s.shop || area }); });
+  return out;
+}
+function dayEvents(date, { expenses = [], stops = [], visits = [], namers = [] } = {}) {
+  const ev = [];
+  const timedStops = [];
+  (stops || []).forEach((s) => {
+    if (!s || s.blocked || !isFinite(s.startedAt) || jstYmd(s.startedAt) !== date) return;
+    const end = isFinite(s.endedAt) && s.endedAt ? s.endedAt : s.startedAt;
+    const named = s.near || s.place || s.shop ? null : nameSpot({ lat: Number(s.lat), lng: Number(s.lng) }, namers);
+    const area = s.near || s.place || s.shop || (named && named.area) || null;
+    const label = s.shop ? (s.place && s.place !== s.shop ? `${s.shop} · ${s.place}` : s.shop) : (area ? `Stop near ${area}` : "Stop at an unnamed spot");
+    timedStops.push({ start: s.startedAt, end, lat: Number(s.lat), lng: Number(s.lng) });
+    ev.push({ kind: "stop", timed: true, start: s.startedAt, end, area, label, weak: false });
+  });
+  (visits || []).forEach((v) => {
+    const start = Date.parse(v.since), end = Date.parse(v.until || v.last_seen_at || v.since);
+    if (!isFinite(start) || jstYmd(start) !== date || v.merged_into != null) return;
+    const pos = { lat: Number(v.lat), lng: Number(v.lng) };
+    // A stop already covers this time and place.
+    if (timedStops.some((t) => t.start <= (end || start) && start <= t.end && distanceMeters(pos, t) <= 150)) return;
+    const named = nameSpot(pos, namers);
+    ev.push({ kind: "visit", timed: true, start, end: isFinite(end) ? end : start, area: named ? named.area : null,
+      label: named ? `Stayed near ${named.label}` : "Stayed at an unnamed spot", weak: false });
+  });
+  (expenses || []).forEach((r) => {
+    if (r.date !== date || isOnlineRow(r)) return;
+    const amt = fmt(Number(r.amount) || 0);
+    const ends = isFareRow(r) ? fareEnds(r) : null;
+    if (ends) { ev.push({ kind: "fare", timed: false, areas: [ends.from, ends.to], area: ends.to, label: `Train ${r.shop} ${amt}`, weak: true, row: r }); return; }
+    if (isFareRow(r)) { ev.push({ kind: "travel", timed: false, area: null, label: `${r.shop || "Travel"} ${amt}`, weak: true, row: r }); return; }
+    const at = Date.parse(r.created_at || "");
+    const entered = isFinite(at) && jstYmd(at) === date;
+    const area = r.place_name ? `${r.shop} ${r.place_name}` : null;
+    ev.push({ kind: "purchase", timed: entered, start: entered ? at : null, end: entered ? at : null, area,
+      label: `${r.place_name ? `${r.shop} · ${r.place_name}` : r.shop || r.category} ${amt}`, weak: true, entered, row: r });
+  });
+  return ev.sort((a, b) => (a.timed === b.timed ? (a.start || 0) - (b.start || 0) : a.timed ? -1 : 1));
+}
+const eventClock = (e) => (e.end && e.end - e.start >= 60000 ? `${jstHHMM(e.start)}–${jstHHMM(e.end)}` : jstHHMM(e.start));
+const eventTime = (e) => (e.timed ? (e.kind === "purchase" ? `entered ${eventClock(e)}` : eventClock(e)) : "time not recorded");
+// One record in a hint's reason: purchases carry the time they were entered, which is weaker than a stop's.
+const eventPhrase = (e) => (!e.timed ? `${e.label}, time not recorded` : e.kind === "purchase" ? `${e.label}, entered at ${eventClock(e)}` : `${e.label} at ${eventClock(e)}`);
+function mealHint(meal, events) {
+  const [a, b] = MEAL_WINDOW[meal] || [0, 1440];
+  const areas = new Map();
+  const add = (area, ev, w, side, gap) => {
+    if (!area) return;
+    const k = mealText(area);
+    const x = areas.get(k) || { area, score: 0, sides: new Set(), support: [] };
+    x.score += w; x.sides.add(side); x.support.push({ ev, gap, w }); areas.set(k, x);
+  };
+  (events || []).forEach((ev) => {
+    if (ev.timed) {
+      const s = jstMin(ev.start), e = Math.max(s, jstMin(ev.end || ev.start));
+      const gap = e < a ? a - e : s > b ? s - b : 0;
+      if (gap > 150) return;
+      const w = (ev.weak ? 0.35 : 1) / (1 + gap / 45);
+      add(ev.area, ev, w, gap === 0 ? "inside" : e < a ? "before" : "after", gap);
+    } else if (ev.kind === "fare") {
+      // The day's train stations alone (a commute both ways) say little about one meal: they only
+      // add to other evidence for the same place.
+      (ev.areas || []).forEach((st) => add(st, ev, 0.12, "day", 999));
+    } else if (ev.kind === "purchase" && ev.area) {
+      add(ev.area, ev, 0.25, "day", 999);
+    }
+  });
+  const ranked = [...areas.values()].map((x) => ({ ...x, score: x.score + (x.sides.has("inside") || (x.sides.has("before") && x.sides.has("after")) ? 0.5 : 0) }))
+    .sort((p, q) => q.score - p.score || p.area.localeCompare(q.area));
+  const top = ranked[0];
+  // Train stations only back up other evidence; on their own they never name a meal's area.
+  if (!top || top.score < 0.3 || top.support.every((x) => x.ev.kind === "fare")) return { area: null, strength: 0, text: "Location unknown", reason: "No record from that day places you near this meal.", support: [], alternatives: [] };
+  const support = top.support.slice().sort((p, q) => p.gap - q.gap || q.w - p.w).slice(0, 2).map((s) => s.ev);
+  const alternatives = ranked.slice(1).filter((x) => x.score >= top.score * 0.6).slice(0, 2).map((x) => ({ area: x.area, why: x.support.slice().sort((p, q) => p.gap - q.gap)[0].ev }));
+  const reason = `You recorded ${support.map(eventPhrase).join(", and ")}.` + (alternatives.length ? ` Other records point to ${alternatives.map((x) => x.area).join(" or ")}.` : "");
+  return { area: top.area, strength: Math.round(top.score * 100) / 100, text: `Possibly near ${top.area}`, reason, support, alternatives };
+}
+// Attach a hint to each gap. A canteen purchase on a missing lunch is shown as its own clue.
+function gapHints(gaps, ctx, dismissed = new Set()) {
+  const evCache = new Map();
+  const eventsOf = (date) => { if (!evCache.has(date)) evCache.set(date, dayEvents(date, ctx)); return evCache.get(date); };
+  return (gaps || []).map((g) => {
+    const events = eventsOf(g.date);
+    if (g.kind === "fare") return { ...g, events, hint: { area: g.flag.station, strength: 1, text: g.flag.text, reason: g.flag.reason, support: [], alternatives: [] }, canteenNote: "" };
+    const canteen = g.cell && g.cell.canteen && g.cell.canteen.length && g.cell.state === "missing" ? g.cell.canteen : [];
+    const canteenNote = canteen.length ? `${canteen[0].shop} purchase recorded that day (${fmt(rowsTotal(canteen))}). It isn't counted as lunch until you confirm canteen means lunch.` : "";
+    const hint = dismissed.has(g.id) ? { area: null, strength: 0, text: "Hint dismissed", reason: "", support: [], alternatives: [], dismissed: true } : mealHint(g.meal, events);
+    return { ...g, events, hint, canteenNote, rank: hint.strength + (canteen.length ? 1.5 : 0) };
+  });
+}
+// Missing Entries scope: filters, order and batch. Counts are of the whole match, before the batch.
+const MISSING_SCOPE_KEY = "cm_missing_scope";
+const MISSING_SCOPE_DEFAULT = { cat: "meals", meal: "all", days: "all", area: "", hintsOnly: false, order: "hints", batch: 10, from: "", to: "" };
+function missingSelect(items, scope) {
+  const s = { ...MISSING_SCOPE_DEFAULT, ...(scope || {}) };
+  const match = (items || []).filter((g) => {
+    if (s.meal !== "all" && g.kind === "meal" && g.meal !== s.meal) return false;
+    const wd = ymdWeekday(g.date), weekend = wd === 0 || wd === 6;
+    if (s.days === "weekdays" && weekend) return false;
+    if (s.days === "weekends" && !weekend) return false;
+    if (s.hintsOnly && !(g.hint && g.hint.area) && !g.canteenNote) return false;
+    if (s.area && !(g.hint && g.hint.area && mealText(g.hint.area) === mealText(s.area))) return false;
+    return true;
+  });
+  const mealOrder = (g) => (g.meal ? MEALS.indexOf(g.meal) : 0);
+  const sorted = match.slice().sort((p, q) =>
+    s.order === "oldest" ? p.date.localeCompare(q.date) || mealOrder(p) - mealOrder(q)
+    : s.order === "newest" ? q.date.localeCompare(p.date) || mealOrder(p) - mealOrder(q)
+    : ((q.rank != null ? q.rank : (q.hint ? q.hint.strength : 0)) - (p.rank != null ? p.rank : (p.hint ? p.hint.strength : 0))) || q.date.localeCompare(p.date) || mealOrder(p) - mealOrder(q));
+  const n = s.batch === "all" ? sorted.length : Math.max(1, Number(s.batch) || 10);
+  return { total: match.length, shown: sorted.slice(0, n) };
+}
+// ═══ END MEAL GAPS ENGINE
+
 function CalendarView({ allExpenses = [], shopFilter = null, setShopFilter = () => {}, catFilter = "All", setCatFilter = () => {}, categories = [] }) {
   const { theme, supabase, fetchData, getCatIcon, getTagIcon, setView, setPresetDate, currency } = useTheme();
   const { openEdit, addReturnJourney, requestDelete, insertExpense, notify, modals } = useExpenseMutations({ onChange: fetchData });
@@ -3522,6 +3811,359 @@ function CalendarView({ allExpenses = [], shopFilter = null, setShopFilter = () 
 // ═══════════════════════════════════════════
 //  TAG SELECTOR (Multi-select chips)
 // ═══════════════════════════════════════════
+// ═══════════════════════════════════════════
+//  MEALS CALENDAR + MISSING ENTRIES (v100) · read-only views on the same records as History.
+//  Neither view writes anything except its own display choices (rules, filters, dismissed
+//  hints) in this browser. Saving a correction comes in a later step.
+// ═══════════════════════════════════════════
+function useMealCfg() {
+  const [cfg, setCfg] = useState(getMealCfg);
+  useEffect(() => { const h = () => setCfg(getMealCfg()); window.addEventListener(MEAL_CFG_EVT, h); return () => window.removeEventListener(MEAL_CFG_EVT, h); }, []);
+  const update = (patch) => { const next = { ...getMealCfg(), ...patch }; setMealCfg(next); setCfg(next); };
+  return [cfg, update];
+}
+function useNarrow() {
+  const q = "(max-width: 720px)";
+  const [narrow, setNarrow] = useState(() => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia(q).matches : false));
+  useEffect(() => { if (!window.matchMedia) return; const m = window.matchMedia(q), h = () => setNarrow(m.matches); h(); m.addEventListener ? m.addEventListener("change", h) : m.addListener(h); return () => (m.removeEventListener ? m.removeEventListener("change", h) : m.removeListener(h)); }, []);
+  return narrow;
+}
+// Everything the views read besides expenses: the home-cooked lunch marker, stops, saved
+// branches and pins (to name places). Hub visits come from useHubVisits. All read-only.
+function useMealEvidence() {
+  const { supabase, stopPins = [] } = useTheme();
+  const branches = useBranches();
+  const [homeDates, setHomeDates] = useState([]);
+  const [homeNote, setHomeNote] = useState("");
+  const [stops, setStops] = useState(getStops);
+  useEffect(() => { const h = () => setStops(getStops()); window.addEventListener(STOPS_EVT, h); return () => window.removeEventListener(STOPS_EVT, h); }, []);
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      const { data, error } = await supabase.from("cost_management_home_cooked_lunches").select("lunch_date").order("lunch_date");
+      if (dead) return;
+      if (error) { setHomeNote("Home-cooked lunches couldn't be read, so they show as missing."); return; }
+      setHomeNote(""); setHomeDates((data || []).map((r) => r.lunch_date));
+    })();
+    return () => { dead = true; };
+  }, [supabase]);
+  const statuses = useMemo(() => homeDates.map((date) => ({ date, meal: "lunch", status: "home" })), [homeDates]);
+  const namers = useMemo(() => mealNamers({ pins: stopPins, branches, stops }), [stopPins, branches, stops]);
+  return { statuses, stops, namers, homeNote };
+}
+// Hub visits (coordinates and times) for the dates in view, read once per range; hints fall
+// back to stops and purchases when they can't be read.
+function useHubVisits(from, to) {
+  const { supabase } = useTheme();
+  const [visits, setVisits] = useState([]);
+  useEffect(() => {
+    let dead = false;
+    if (!ymdValid(from) || !ymdValid(to) || !navigator.onLine) return;
+    (async () => {
+      try {
+        const { data, error } = await supabase.from("akatsuki_visits").select("since,until,last_seen_at,lat,lng,merged_into")
+          .gte("since", `${from}T00:00:00+09:00`).lte("since", `${to}T23:59:59+09:00`).order("since").limit(3000);
+        if (!dead && !error) setVisits(data || []);
+      } catch (e) { /* hints fall back to stops and purchases */ }
+    })();
+    return () => { dead = true; };
+  }, [supabase, from, to]);
+  return visits;
+}
+const MEAL_DISMISS_KEY = "cm_meal_hint_dismissed";
+const getDismissedHints = () => { try { const a = JSON.parse(localStorage.getItem(MEAL_DISMISS_KEY)); return new Set(Array.isArray(a) ? a : []); } catch (e) { return new Set(); } };
+const setDismissedHints = (set) => { try { localStorage.setItem(MEAL_DISMISS_KEY, JSON.stringify([...set].slice(-2000))); } catch (e) {} };
+function mealStateStyle(state, theme) {
+  const c = { recorded: theme.success, home: "#f59e0b", skipped: theme.textMuted, review: theme.warning, missing: theme.danger, pending: theme.textDim }[state];
+  if (!c) return { color: theme.textDim, background: "transparent", border: `1px dashed ${theme.cardBorder}` };
+  return { color: c, background: `${c}1a`, border: `1px solid ${c}55` };
+}
+function mealCellText(cell) {
+  if (!cell) return "";
+  if (cell.state === "recorded") return cell.via === "canteen" ? `Canteen ${fmt(cell.amount)}` : fmt(cell.amount);
+  if (cell.state === "review") return "Check";
+  if (cell.state === "optional" || cell.state === "before" || cell.state === "future") return "—";
+  return MEAL_STATE_WORD[cell.state];
+}
+function MealRulesPanel({ cfg, update, defaultStart }) {
+  const { theme, inputStyle } = useTheme();
+  const [open, setOpen] = useState(false);
+  const start = ymdValid(cfg.start) ? cfg.start : defaultStart;
+  const tick = (key, label, help) => (
+    <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 12, color: theme.text, cursor: "pointer", padding: "6px 0" }}>
+      <input type="checkbox" checked={!!cfg[key]} onChange={(e) => update({ [key]: e.target.checked })} style={{ marginTop: 2 }}/>
+      <span>{label}<span style={{ display: "block", fontSize: 10.5, color: theme.textMuted }}>{help}</span></span>
+    </label>
+  );
+  return (
+    <div style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 11, padding: "8px 12px", marginBottom: 10 }}>
+      <button onClick={() => setOpen((o) => !o)} aria-expanded={open} style={{ all: "unset", cursor: "pointer", display: "flex", width: "100%", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 11, color: theme.textMuted, lineHeight: 1.5 }}>
+          <b style={{ color: "#fff", fontWeight: 600 }}>Meal rules</b> · from {ymdLabel(start)} · meal tags only{cfg.canteenLunch ? " + canteen = lunch" : ""} · snacks {cfg.snacksDaily ? "daily" : "optional"} · {cfg.includeToday ? "today after cutoffs" : "completed days"}
+        </span>
+        <Icon name="chevronDown" size={13} style={{ transform: open ? "rotate(180deg)" : "none", flexShrink: 0, color: theme.textMuted }}/>
+      </button>
+      {open && (
+        <div style={{ marginTop: 8, borderTop: `1px solid ${theme.cardBorder}`, paddingTop: 8 }}>
+          <div style={{ fontSize: 10.5, color: theme.textMuted, marginBottom: 6 }}>A meal counts as recorded when an expense carries a Breakfast, Lunch, Snacks or Dinner tag, or lunch is marked home cooked. These settings stay on this device.</div>
+          <label style={{ fontSize: 12, color: theme.text, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "4px 0" }}>Tracking starts
+            <input type="date" value={start} onChange={(e) => update({ start: e.target.value })} style={{ ...inputStyle, width: "auto", padding: "5px 8px", fontSize: 12 }}/>
+            {ymdValid(cfg.start) && <button onClick={() => update({ start: "" })} style={pillish(false, theme)}>Use default</button>}
+          </label>
+          {tick("canteenLunch", `${cfg.canteenShop || "Company canteen"} counts as lunch`, "Off: a canteen purchase is shown as a clue but doesn't close lunch.")}
+          {tick("snacksDaily", "Expect snacks every day", "Off: snacks show only when you record them.")}
+          {tick("includeToday", "Judge today after each cutoff", "Cutoffs in Japan time: breakfast 10:00, lunch 15:00, snacks 18:00, dinner 23:00.")}
+        </div>
+      )}
+    </div>
+  );
+}
+function MealDetail({ date, meal, cell, day, events, hint, onClose }) {
+  const { theme } = useTheme();
+  const box = { background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 11, padding: "10px 12px", margin: "6px 0 10px" };
+  return (
+    <div style={box} role="region" aria-label={`${ymdLabel(date)} ${MEAL_NAME[meal] || "Train fare"}`}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 700, color: "#fff" }}>{ymdLabel(date)} · {MEAL_NAME[meal] || "Train fare"}{cell ? <span style={{ fontWeight: 500, color: theme.textMuted }}> · {MEAL_STATE_WORD[cell.state] || ""}</span> : null}</div>
+        <button onClick={onClose} aria-label="Close" style={{ border: "none", background: "none", color: theme.textMuted, cursor: "pointer", fontSize: 14 }}>×</button>
+      </div>
+      {cell && cell.note && <div style={{ fontSize: 11.5, color: cell.state === "review" ? theme.warning : theme.textMuted, marginBottom: 6 }}>{cell.note}</div>}
+      {cell && cell.rows.length > 0 && cell.rows.map((r) => (
+        <div key={r.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: theme.text, padding: "3px 0" }}>
+          <span>{r.shop}{r.place_name ? ` · ${r.place_name}` : ""}</span><span style={{ fontWeight: 600 }}>{fmt(Number(r.amount))}</span>
+        </div>
+      ))}
+      {cell && cell.state === "home" && <div style={{ fontSize: 11.5, color: theme.textMuted }}>Marked home cooked. No expense, no change to spending.</div>}
+      {cell && cell.canteen && cell.canteen.length > 0 && cell.state !== "recorded" && <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 4 }}>{cell.canteen[0].shop} purchase that day: {fmt(rowsTotal(cell.canteen))}.</div>}
+      {hint && (cell ? cell.state === "missing" : true) && (
+        <div style={{ marginTop: 6, fontSize: 11.5, color: theme.text }}><b>{hint.text}.</b> <span style={{ color: theme.textMuted }}>{hint.reason}</span></div>
+      )}
+      <MealDayTimeline events={events} day={day}/>
+    </div>
+  );
+}
+function MealDayTimeline({ events = [], day }) {
+  const { theme } = useTheme();
+  const extra = day && day.unassigned ? day.unassigned.filter((r) => !events.some((e) => e.row === r)) : [];
+  if (!events.length && !extra.length) return <div style={{ fontSize: 11, color: theme.textDim, marginTop: 8 }}>No other records that day.</div>;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ fontSize: 9.5, letterSpacing: 0.5, textTransform: "uppercase", color: theme.textMuted, marginBottom: 4 }}>That day, in time order</div>
+      {events.map((e, i) => (
+        <div key={i} style={{ display: "flex", gap: 10, fontSize: 11.5, padding: "2px 0", color: e.timed && !e.weak ? theme.text : theme.textMuted }}>
+          <span style={{ minWidth: 92, flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{eventTime(e)}</span><span>{e.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+const MEAL_VIEW_KEY = "cm_meal_view";
+function MealCalendarView({ allExpenses = [] }) {
+  const { theme } = useTheme();
+  const narrow = useNarrow();
+  const [cfg, update] = useMealCfg();
+  const { today, nowMin } = jstNow();
+  const [vs, setVs] = useState(() => { try { return { month: today.slice(0, 7), cat: "meals", sel: null, ...(JSON.parse(localStorage.getItem(MEAL_VIEW_KEY)) || {}) }; } catch (e) { return { month: today.slice(0, 7), cat: "meals", sel: null }; } });
+  const setView2 = (patch) => setVs((v) => { const next = { ...v, ...patch }; try { localStorage.setItem(MEAL_VIEW_KEY, JSON.stringify(next)); } catch (e) {} return next; });
+  const from = vs.month + "-01", to = ymdAdd(ymdAdd(from, 32).slice(0, 7) + "-01", -1);
+  const ev = useMealEvidence();
+  const visits = useHubVisits(from, to);
+  const days = useMemo(() => mealDays({ expenses: allExpenses, statuses: ev.statuses, cfg, today, nowMin, from, to }), [allExpenses, ev.statuses, cfg, today, nowMin, from, to]);
+  const fares = useMemo(() => fareDays({ expenses: allExpenses, today, cfg, from, to }), [allExpenses, today, cfg, from, to]);
+  const defaultStart = mealDefaultStart(allExpenses, ev.statuses, today);
+  const ctx = { expenses: allExpenses, stops: ev.stops, visits, namers: ev.namers };
+  const shiftMonth = (n) => { const [y, m] = vs.month.split("-").map(Number), d = new Date(Date.UTC(y, m - 1 + n, 1)); setView2({ month: d.toISOString().slice(0, 7) }); };
+  const counts = {};
+  days.forEach((d) => MEALS.forEach((m) => { const s = d.meals[m].state; counts[s] = (counts[s] || 0) + 1; }));
+  const fareFlags = fares.reduce((s, d) => s + d.flags.length, 0), fareLegs = fares.reduce((s, d) => s + d.legs.length, 0), fareTotal = fares.reduce((s, d) => s + d.total, 0);
+  const sel = vs.sel; // "date|meal" or "date|fare"
+  const selDate = sel ? sel.split("|")[0] : null, selMeal = sel ? sel.split("|")[1] : null;
+  const pick = (date, meal) => setView2({ sel: sel === `${date}|${meal}` ? null : `${date}|${meal}` });
+  const detailFor = (d) => {
+    if (!sel || selDate !== d.date) return null;
+    const events = dayEvents(d.date, ctx);
+    if (selMeal === "fare") { const f = fares.find((x) => x.date === d.date); return <MealDetail date={d.date} meal="fare" cell={null} day={null} events={events} hint={f && f.flags[0] ? { text: f.flags[0].text, reason: f.flags[0].reason } : null} onClose={() => setView2({ sel: null })}/>; }
+    const cell = d.meals[selMeal];
+    if (!cell) return null;
+    return <MealDetail date={d.date} meal={selMeal} cell={cell} day={d} events={events} hint={cell.state === "missing" ? mealHint(selMeal, events) : null} onClose={() => setView2({ sel: null })}/>;
+  };
+  const chip = (cell, date, meal) => {
+    const st = mealStateStyle(cell.state, theme), on = sel === `${date}|${meal}`;
+    return (
+      <button key={meal} onClick={() => pick(date, meal)} aria-pressed={on} aria-label={`${ymdLabel(date)} ${MEAL_NAME[meal]}: ${MEAL_STATE_WORD[cell.state] || "not expected"}`}
+        style={{ ...st, borderRadius: 8, padding: "5px 6px", fontSize: 11, fontWeight: 600, cursor: "pointer", fontFamily: "inherit", width: "100%", textAlign: "center", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", outline: on ? `2px solid ${theme.primary}` : "none" }}>
+        {mealCellText(cell)}{cell.state === "recorded" && cell.rows.length > 1 ? ` · ${cell.rows.length}` : ""}
+      </button>
+    );
+  };
+  const seg = (id, label) => <button onClick={() => setView2({ cat: id })} style={pillish(vs.cat === id, theme)}>{label}</button>;
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8 }}>
+        <button onClick={() => shiftMonth(-1)} aria-label="Previous month" style={{ background: theme.inputBg, border: "none", borderRadius: 6, width: 30, height: 30, cursor: "pointer", color: theme.textMuted, display: "inline-flex", alignItems: "center", justifyContent: "center" }}><Icon name="chevronLeft" size={16}/></button>
+        <div style={{ fontSize: 14, fontWeight: 600, color: "#fff" }}>{MONTHS_FULL[Number(vs.month.slice(5, 7)) - 1]} {vs.month.slice(0, 4)}</div>
+        <button onClick={() => shiftMonth(1)} aria-label="Next month" style={{ background: theme.inputBg, border: "none", borderRadius: 6, width: 30, height: 30, cursor: "pointer", color: theme.textMuted, display: "inline-flex", alignItems: "center", justifyContent: "center" }}><Icon name="chevronRight" size={16}/></button>
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+        {seg("meals", "🍱 Meals")}{seg("fare", "🚃 Train fare")}
+        <span style={{ fontSize: 10.5, color: theme.textMuted, marginLeft: "auto" }}>
+          {vs.cat === "meals" ? `${counts.missing || 0} missing · ${counts.review || 0} to check · ${counts.recorded || 0} recorded · ${(counts.home || 0) + (counts.skipped || 0)} home or skipped` : `${fareLegs} ${fareLegs === 1 ? "journey" : "journeys"} · ${fmt(fareTotal)} · ${fareFlags} to check`}
+        </span>
+      </div>
+      {vs.cat === "meals" && <MealRulesPanel cfg={cfg} update={update} defaultStart={defaultStart}/>}
+      {ev.homeNote && <div role="status" style={{ fontSize: 11, color: theme.warning, marginBottom: 8 }}>{ev.homeNote}</div>}
+      <div style={{ fontSize: 10.5, color: theme.textMuted, marginBottom: 8 }}>Reading only: nothing here changes your expenses or totals.</div>
+      {vs.cat === "meals" ? (
+        narrow ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {days.slice().reverse().filter((d) => d.date <= today).map((d) => (
+              <div key={d.date} style={{ background: theme.cardBg, border: `1px solid ${d.date === today ? theme.primary + "66" : theme.cardBorder}`, borderRadius: 12, padding: "9px 11px" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: "#fff", marginBottom: 6 }}>{ymdLabel(d.date)}{d.date === today ? " · Today" : ""}{d.date < d.start ? <span style={{ fontWeight: 500, color: theme.textDim }}> · before tracking</span> : null}</div>
+                {MEALS.map((m) => (
+                  <div key={m} style={{ display: "grid", gridTemplateColumns: "84px 1fr", gap: 8, alignItems: "center", padding: "2px 0" }}>
+                    <span style={{ fontSize: 11.5, color: theme.textMuted }}>{MEAL_NAME[m]}</span>{chip(d.meals[m], d.date, m)}
+                  </div>
+                ))}
+                {d.unassigned.length > 0 && <div style={{ fontSize: 10.5, color: theme.textMuted, marginTop: 5 }}>Food without a meal tag: {d.unassigned.map((r) => `${r.shop} ${fmt(Number(r.amount))}`).join(" · ")}</div>}
+                {detailFor(d)}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div>
+            <div style={{ display: "grid", gridTemplateColumns: "110px repeat(4, minmax(0, 1fr)) minmax(0, 1.3fr)", gap: 6, fontSize: 9.5, letterSpacing: 0.5, textTransform: "uppercase", color: theme.textMuted, padding: "0 4px 6px" }}>
+              <span>Date</span>{MEALS.map((m) => <span key={m}>{MEAL_NAME[m]}</span>)}<span>Food without a meal tag</span>
+            </div>
+            {days.filter((d) => d.date <= today).map((d) => (
+              <div key={d.date}>
+                <div style={{ display: "grid", gridTemplateColumns: "110px repeat(4, minmax(0, 1fr)) minmax(0, 1.3fr)", gap: 6, alignItems: "center", padding: "3px 4px", borderRadius: 8, background: d.date === today ? theme.primaryGlow : "transparent" }}>
+                  <span style={{ fontSize: 12, color: d.weekday === 0 || d.weekday === 6 ? theme.textMuted : theme.text }}>{ymdLabel(d.date)}</span>
+                  {MEALS.map((m) => chip(d.meals[m], d.date, m))}
+                  <span style={{ fontSize: 10.5, color: theme.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={d.unassigned.map((r) => `${r.shop} ${fmt(Number(r.amount))}`).join(" · ")}>{d.unassigned.map((r) => `${r.shop} ${fmt(Number(r.amount))}`).join(" · ") || "—"}</span>
+                </div>
+                {detailFor(d)}
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: narrow ? 8 : 4 }}>
+          {fares.filter((d) => d.date <= today).slice().reverse().map((d) => {
+            const quiet = !d.legs.length && !d.other.length, on = sel === `${d.date}|fare`;
+            return (
+              <div key={d.date} style={{ background: quiet ? "transparent" : theme.cardBg, border: `1px solid ${d.flags.length ? theme.warning + "66" : quiet ? "transparent" : theme.cardBorder}`, borderRadius: 11, padding: quiet ? "2px 11px" : "8px 11px" }}>
+                <button onClick={() => !quiet && pick(d.date, "fare")} aria-pressed={on} disabled={quiet} style={{ all: "unset", cursor: quiet ? "default" : "pointer", display: "flex", width: "100%", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 12, fontWeight: quiet ? 400 : 700, color: quiet ? theme.textDim : "#fff", minWidth: 96 }}>{ymdLabel(d.date)}</span>
+                  {quiet ? <span style={{ fontSize: 11, color: theme.textDim }}>No travel recorded</span> : (
+                    <span style={{ fontSize: 11.5, color: theme.text, flex: 1, minWidth: 0 }}>{[...d.legs, ...d.other].map((r) => `${r.shop} ${fmt(Number(r.amount))}`).join(" · ")}</span>
+                  )}
+                  {!quiet && <span style={{ fontSize: 12, fontWeight: 700, color: "#fff" }}>{fmt(d.total)}</span>}
+                </button>
+                {d.flags.map((f) => <div key={f.type + f.station} style={{ fontSize: 11, color: theme.warning, marginTop: 4 }}>⚠ {f.text}</div>)}
+                {on && detailFor({ date: d.date })}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+function MissingEntriesView({ allExpenses = [] }) {
+  const { theme, inputStyle } = useTheme();
+  const narrow = useNarrow();
+  const [cfg] = useMealCfg();
+  const { today, nowMin } = jstNow();
+  const [scope, setScopeRaw] = useState(() => { try { return { ...MISSING_SCOPE_DEFAULT, ...(JSON.parse(localStorage.getItem(MISSING_SCOPE_KEY)) || {}) }; } catch (e) { return { ...MISSING_SCOPE_DEFAULT }; } });
+  const setScope = (patch) => setScopeRaw((s) => { const next = { ...s, ...patch }; try { localStorage.setItem(MISSING_SCOPE_KEY, JSON.stringify(next)); } catch (e) {} return next; });
+  const [dismissed, setDismissed] = useState(getDismissedHints);
+  const [open, setOpen] = useState(null);
+  const [alts, setAlts] = useState(null);
+  const ev = useMealEvidence();
+  const defaultStart = mealDefaultStart(allExpenses, ev.statuses, today);
+  const lastDay = cfg.includeToday ? today : ymdAdd(today, -1);
+  const from = ymdValid(scope.from) ? scope.from : (ymdValid(cfg.start) ? cfg.start : defaultStart);
+  const to = ymdValid(scope.to) ? (scope.to > lastDay ? lastDay : scope.to) : lastDay;
+  const visits = useHubVisits(from, to);
+  const items = useMemo(() => {
+    const gaps = scope.cat === "fare"
+      ? fareGaps(fareDays({ expenses: allExpenses, today, cfg, from, to }))
+      : mealGaps(mealDays({ expenses: allExpenses, statuses: ev.statuses, cfg, today, nowMin, from, to }));
+    return gapHints(gaps, { expenses: allExpenses, stops: ev.stops, visits, namers: ev.namers }, dismissed);
+  }, [scope.cat, allExpenses, ev.statuses, ev.stops, visits, ev.namers, cfg, today, nowMin, from, to, dismissed]);
+  const { total, shown } = useMemo(() => missingSelect(items, scope), [items, scope]);
+  const areas = useMemo(() => [...new Set(items.map((g) => g.hint && g.hint.area).filter(Boolean))].sort(), [items]);
+  const dismiss = (id, on) => { const next = new Set(dismissed); on ? next.add(id) : next.delete(id); setDismissedHints(next); setDismissed(next); };
+  const pill = (on) => pillish(on, theme);
+  const selStyle = { background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.text, padding: "4px 8px", borderRadius: 6, fontSize: 11, fontFamily: "inherit" };
+  const orderName = { hints: "clearest hints first", newest: "newest first", oldest: "oldest first" }[scope.order];
+  return (
+    <div>
+      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", marginBottom: 2 }}>Missing entries</div>
+      <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>A few gaps at a time, with what else happened that day. A gap means nothing explains that meal yet, not that money was spent.</div>
+      <div style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: "10px 12px", marginBottom: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <button onClick={() => setScope({ cat: "meals", area: "" })} style={pill(scope.cat === "meals")}>🍱 Meals</button>
+          <button onClick={() => setScope({ cat: "fare", area: "" })} style={pill(scope.cat === "fare")}>🚃 Train fare</button>
+          <label style={{ fontSize: 11, color: theme.textMuted, display: "inline-flex", gap: 5, alignItems: "center", marginLeft: narrow ? 0 : "auto" }}>From
+            <input type="date" value={from} max={to} onChange={(e) => setScope({ from: e.target.value })} style={{ ...inputStyle, width: "auto", padding: "4px 6px", fontSize: 11 }}/></label>
+          <label style={{ fontSize: 11, color: theme.textMuted, display: "inline-flex", gap: 5, alignItems: "center" }}>to
+            <input type="date" value={to} min={from} max={lastDay} onChange={(e) => setScope({ to: e.target.value })} style={{ ...inputStyle, width: "auto", padding: "4px 6px", fontSize: 11 }}/></label>
+          {(scope.from || scope.to) && <button onClick={() => setScope({ from: "", to: "" })} style={{ ...pill(false), color: theme.textDim }}>Reset dates</button>}
+        </div>
+        {scope.cat === "meals" && (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {["all", ...MEALS].map((m) => <button key={m} onClick={() => setScope({ meal: m })} style={pill(scope.meal === m)}>{m === "all" ? "All meals" : MEAL_NAME[m]}</button>)}
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <select aria-label="Days" value={scope.days} onChange={(e) => setScope({ days: e.target.value })} style={selStyle}><option value="all">All days</option><option value="weekdays">Weekdays</option><option value="weekends">Weekends</option></select>
+          {areas.length > 0 && <select aria-label="Area" value={scope.area} onChange={(e) => setScope({ area: e.target.value })} style={selStyle}><option value="">Any area</option>{areas.map((a) => <option key={a} value={a}>{a}</option>)}</select>}
+          <button onClick={() => setScope({ hintsOnly: !scope.hintsOnly })} aria-pressed={!!scope.hintsOnly} style={pill(!!scope.hintsOnly)}>With hints only</button>
+          <select aria-label="Order" value={scope.order} onChange={(e) => setScope({ order: e.target.value })} style={selStyle}><option value="hints">Clearest hints first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <span style={{ fontSize: 11, color: theme.textMuted }}>Batch</span>
+          {[5, 10, 20, "all"].map((b) => <button key={b} onClick={() => setScope({ batch: b })} aria-pressed={String(scope.batch) === String(b)} style={pill(String(scope.batch) === String(b))}>{b === "all" ? "All" : b}</button>)}
+        </div>
+      </div>
+      <div role="status" style={{ fontSize: 12, color: "#fff", fontWeight: 600, marginBottom: 8 }}>
+        {total === 0 ? "Nothing to review in this scope." : `${total} ${total === 1 ? "gap matches" : "gaps match"} · showing ${shown.length}, ${orderName}`}
+        {total > shown.length && <span style={{ display: "block", fontSize: 10.5, color: theme.textMuted, fontWeight: 400 }}>The other {total - shown.length} stay out of view until you pick a bigger batch.</span>}
+      </div>
+      {ev.homeNote && <div role="status" style={{ fontSize: 11, color: theme.warning, marginBottom: 8 }}>{ev.homeNote}</div>}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {shown.map((g) => {
+          const isOpen = open === g.id, st = mealStateStyle(g.state, theme), h = g.hint;
+          return (
+            <div key={g.id} style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>{ymdLabel(g.date)} · {g.kind === "fare" ? "Train fare" : MEAL_NAME[g.meal]}</div>
+                <span style={{ ...st, borderRadius: 8, padding: "2px 8px", fontSize: 10.5, fontWeight: 700, whiteSpace: "nowrap" }}>{g.kind === "fare" ? "Check" : MEAL_STATE_WORD[g.state]}</span>
+              </div>
+              {g.state === "review" && g.cell && <div style={{ fontSize: 11.5, color: theme.warning, marginTop: 4 }}>{g.cell.note}: {g.cell.rows.map((r) => `${r.shop} ${fmt(Number(r.amount))}`).join(" · ")}.</div>}
+              {g.canteenNote && <div style={{ fontSize: 11.5, color: theme.text, marginTop: 5 }}>🍱 {g.canteenNote}</div>}
+              {g.state !== "review" && (
+                <div style={{ fontSize: 11.5, marginTop: 5, color: h.area ? theme.text : theme.textMuted }}>
+                  📍 <b style={{ fontWeight: 600 }}>{h.text}.</b> {h.reason && <span style={{ color: theme.textMuted }}>{h.reason}</span>}
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                <button onClick={() => setOpen(isOpen ? null : g.id)} aria-expanded={isOpen} style={pill(isOpen)}>{isOpen ? "Hide the day" : "View the day's entries"}</button>
+                {h.alternatives && h.alternatives.length > 0 && <button onClick={() => setAlts(alts === g.id ? null : g.id)} style={pill(alts === g.id)}>Other areas</button>}
+                {g.kind === "meal" && g.state === "missing" && (h.dismissed ? <button onClick={() => dismiss(g.id, false)} style={pill(false)}>Show hint again</button> : h.area ? <button onClick={() => dismiss(g.id, true)} style={{ ...pill(false), color: theme.textDim }}>Dismiss hint</button> : null)}
+              </div>
+              {alts === g.id && h.alternatives.map((x) => <div key={x.area} style={{ fontSize: 11, color: theme.textMuted, marginTop: 5 }}>Or near {x.area}: {eventPhrase(x.why)}.</div>)}
+              {isOpen && <MealDayTimeline events={g.events} day={g.day}/>}
+            </div>
+          );
+        })}
+      </div>
+      {shown.length > 0 && <div style={{ fontSize: 10.5, color: theme.textDim, marginTop: 10 }}>Reading only for now. Adding, linking or marking a meal comes in the next step, and none of this changes spending.</div>}
+    </div>
+  );
+}
+
 function TagSelector({ selectedTags, onChange }) {
   const { theme, tags, getTagIcon, getTagColor } = useTheme();
   const toggle = (name) => {
