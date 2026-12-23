@@ -1,0 +1,111 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preview · One shop, one branch (step 5)</title>
+<style>
+:root{--bg:#0d0d1a;--card:rgba(255,255,255,.04);--border:rgba(255,255,255,.08);--input:rgba(255,255,255,.06);--text:#e0e0e0;--muted:#8a8a99;--dim:#666;--primary:#2563eb;--accent:#7c3aed;--ok:#10b981;--warn:#f59e0b;--grocery:#10b981;--travel:#38bdf8;--other:#a78bfa;--trip:#f472b6}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0d0d1a,#1a1a2e 50%,#16213e);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+main{max-width:560px;margin:0 auto;padding:12px 12px 60px}
+.banner{font-size:11px;color:#1a1000;background:var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-weight:600}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:12px}
+.tabs button{border:0;border-radius:9px;padding:9px 4px;font:inherit;font-size:12.5px;font-weight:700;color:var(--muted);background:transparent}
+.tabs button.on{background:rgba(37,99,235,.3);color:#fff}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:14.5px;margin:0 0 2px;color:#fff}h3{font-size:12.5px;margin:12px 0 6px;color:var(--muted);font-weight:600}
+.sub{font-size:11.5px;color:var(--muted);margin:0 0 10px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.big{font-size:22px;font-weight:800;color:#fff}.small{font-size:11px;color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--input);border-radius:999px;padding:5px 10px;font-size:12px;margin:0 6px 6px 0;color:var(--text)}
+.pill b{color:#fff}.pill .x{color:var(--muted);font-weight:700;margin-left:2px;cursor:pointer}
+.btn{border:1px solid var(--border);background:var(--input);color:#fff;border-radius:10px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:650;cursor:pointer;min-height:40px}
+.btn.primary{background:var(--primary);border:0}.btn.link{background:transparent;border:0;color:#60a5fa;padding:6px 0;min-height:0}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.box{background:var(--input);border-radius:10px;padding:10px}
+.box.in{box-shadow:inset 0 0 0 1px rgba(16,185,129,.35)}.box.out{box-shadow:inset 0 0 0 1px rgba(245,158,11,.35)}
+.bar{height:9px;border-radius:5px;background:rgba(255,255,255,.07);overflow:hidden}.bar i{display:block;height:100%;border-radius:5px}
+.list .item{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)}.list .item:first-child{border-top:0}
+.amt{font-weight:700;color:#fff;white-space:nowrap}.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;background:var(--c)}
+.seg{display:inline-flex;gap:3px;background:var(--input);border-radius:9px;padding:3px}.seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;font-weight:700;padding:5px 9px;border-radius:7px}.seg button.on{background:rgba(37,99,235,.35);color:#fff}
+.q{border:1px dashed var(--trip);border-radius:12px;padding:12px;background:rgba(244,114,182,.06)}
+.q h2{color:var(--trip)}.opt{display:block;background:var(--input);border-radius:10px;padding:9px 11px;margin-top:7px;font-size:12.5px}.opt b{color:#fff}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;font-size:10.5px;text-align:center}
+.cal div{padding:5px 0;border-radius:6px;background:var(--input);color:var(--muted)}.cal .h{background:none;font-weight:700}.cal .we{color:#cbd5e1}.cal .trip{background:rgba(244,114,182,.28);color:#fff;font-weight:700}.cal .none{background:none}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:flex-end;justify-content:center;z-index:9}.sheet.on{display:flex}
+.sheet>div{background:#1a1a2e;border:1px solid var(--border);border-radius:16px 16px 0 0;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px}
+.check{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);font-size:13px}.check input{width:20px;height:20px}
+.note{font-size:11px;color:var(--dim);margin-top:8px}
+svg text{fill:var(--muted);font-size:10px}
+</style></head>
+<style>
+.ev{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;font-size:12px;margin:8px 0}.ok{color:#6ee7b7}.no{color:#fca5a5}.mid{color:#fcd34d}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.side{background:var(--input);border-radius:10px;padding:9px;font-size:12px}
+.side b{color:#fff;display:block;font-size:13px}.tag{display:inline-block;font-size:10px;border-radius:999px;padding:2px 7px;background:rgba(255,255,255,.08);color:var(--muted);margin:3px 4px 0 0}
+.tag.g{background:rgba(16,185,129,.15);color:#6ee7b7}.tag.s{background:rgba(244,114,182,.15);color:#f9a8d4}.tag.h{background:rgba(245,158,11,.15);color:#fcd34d}
+.chain{font-size:15px;font-weight:800;color:#fff}.br{display:flex;gap:10px;padding:9px 0;border-top:1px solid var(--border)}.br:first-of-type{border-top:0}
+.pin{width:28px;height:28px;border-radius:8px;background:rgba(37,99,235,.25);display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.new{font-size:10px;font-weight:800;color:#1a1000;background:#7dd3fc;border-radius:5px;padding:1px 5px;margin-left:5px}
+.input{width:100%;box-sizing:border-box;background:var(--input);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:10px 12px;color:#fff;font:inherit}
+.sugg{border:1px solid #3b82f6;background:rgba(37,99,235,.12);border-radius:10px;padding:10px;margin-top:8px}
+.act{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.act .btn{min-height:36px;padding:7px 10px;font-size:12px}
+.done{opacity:.55}#review .item{padding:12px 0}
+</style></head><body><main>
+<div class="banner">Preview with made-up shops · nothing here is your real data</div>
+
+<div class="card">
+ <h2>Same shop under two names? <span class="small" id="left"></span></h2>
+ <p class="sub">Cost lists possible matches for you to check. Nothing is merged until you say so, and no entry or amount ever changes.</p>
+ <div class="list" id="review"></div>
+</div>
+
+<div class="card">
+ <h2>Chains and branches</h2><p class="sub">Each branch shows where it came from. An address shows only if one was saved: none are made up.</p>
+ <div class="chain">FamilyMart <span class="small">· 3 branches · 41 entries · ¥21,300</span></div>
+ <div class="br"><div class="pin">📍</div><div class="grow"><b style="color:#fff">Ageo Station East Exit</b><div class="small">1-2-3 Kamicho, Ageo · 35.9774, 139.5932</div>
+  <span class="tag g">Find near me</span><span class="tag s">Stop</span><span class="tag h">Typed: "Famima Ageo station"</span></div><div class="amt">¥8,500<div class="small" style="text-align:right">16</div></div></div>
+ <div class="br"><div class="pin">📍</div><div class="grow"><b style="color:#fff">Ageo West</b><div class="small">No address saved · 35.9741, 139.5850</div><span class="tag s">Stop</span></div><div class="amt">¥7,900<div class="small" style="text-align:right">15</div></div></div>
+ <div class="br"><div class="pin">📍</div><div class="grow"><b style="color:#fff">Omiya Sakuragicho</b><span class="new">New</span><div class="small">2-1 Sakuragicho, Omiya · 35.9063, 139.6216</div><span class="tag g">Find near me</span><div class="small" style="color:#7dd3fc;margin-top:3px">Not in a group yet → in Needs classification</div></div><div class="amt">¥4,900<div class="small" style="text-align:right">10</div></div></div>
+</div>
+
+<div class="card">
+ <h2>Adding a shop: one picker everywhere</h2><p class="sub">Find near me, Stops to log and typing a shop by hand all use this. If you already have the branch, it is offered first.</p>
+ <input class="input" value="famima ageo" aria-label="Shop">
+ <div class="sugg"><div class="small">You already have this branch</div><b style="color:#fff">FamilyMart · Ageo Station East Exit</b><div class="small">40 m away · 16 visits · last on 19 Dec</div>
+  <div class="act"><button class="btn primary">Use this branch</button><button class="btn">It's a different branch</button></div></div>
+ <div class="item" style="padding-top:8px"><div class="grow small">Other matches: FamilyMart · Ageo West (650 m)</div></div>
+</div>
+
+<div class="card">
+ <h2>In Patterns: count by chain or by branch</h2>
+ <div class="seg" style="margin:6px 0 10px"><button class="on" onclick="cb(this,'chain')">Chain</button><button onclick="cb(this,'branch')">Branch</button></div>
+ <div class="list" id="cbList"></div>
+</div>
+
+<div class="q card">
+ <h2>How matches are judged</h2>
+ <div class="opt"><b>Strong:</b> the same Google place, or the same saved address.</div>
+ <div class="opt"><b>Not enough on its own:</b> being close together. Several shops can share a building (Daiso and Can Do above), so closeness only ever goes to your review.</div>
+ <div class="opt"><b>When you say "same shop":</b> one branch is kept with the name you choose; the other name is remembered as another name for it, and every old entry still shows the name it was saved with. Nothing is deleted.</div>
+</div>
+</main>
+<script>
+const R=[
+ {a:{n:"FamilyMart · Ageo Station East Exit",t:["Find near me"],c:"16 entries · ¥8,500",addr:"1-2-3 Kamicho, Ageo"},b:{n:"Famima Ageo station",t:["Typed by hand"],c:"4 entries · ¥2,100",addr:"No address saved"},
+  ev:[["ok","✓","Within 40 m"],["mid","–","No Google place on the typed one"],["ok","✓","Similar name (Famima = FamilyMart)"]],verdict:"Likely the same shop. Please check."},
+ {a:{n:"Gyomu Super · Ageo",t:["Stop"],c:"7 entries · ¥20,800",addr:"No address saved"},b:{n:"Gyomu Super Ageo",t:["Typed by hand"],c:"2 entries · ¥5,800",addr:"No address saved"},
+  ev:[["mid","–","No Google place on either"],["mid","–","No address saved on either"],["ok","✓","Same name once spaces are ignored"]],verdict:"Maybe the same shop. Only the name matches."},
+ {a:{n:"Daiso · Ageo Mall",t:["Find near me"],c:"4 entries · ¥1,300",addr:"5 Ageo Mall 2F"},b:{n:"Can Do · Ageo Mall",t:["Find near me"],c:"2 entries · ¥440",addr:"5 Ageo Mall 3F"},
+  ev:[["ok","✓","5 m apart"],["no","✗","Different Google places"],["no","✗","Different names"]],verdict:"Different shops in one building, so they stay apart. Nothing to do.",info:true},
+];
+let st=R.map(r=>r.info?"info":null);
+function draw(){left.textContent="· "+st.filter(x=>!x).length+" to check";
+ review.innerHTML=R.map((r,i)=>`<div class="item ${st[i]&&!r.info?"done":""}" style="display:block">
+ <div class="pair">${[r.a,r.b].map(s=>`<div class="side"><b>${s.n}</b>${s.c}<div class="small">${s.addr}</div>${s.t.map(t=>`<span class="tag ${t==="Stop"?"s":t==="Typed by hand"?"h":"g"}">${t}</span>`).join("")}</div>`).join("")}</div>
+ <div class="ev">${r.ev.map(e=>`<span class="${e[0]}">${e[1]}</span><span>${e[2]}</span>`).join("")}</div>
+ <div class="small" style="color:#fff">${r.verdict}</div>
+ ${r.info?``:st[i]?`<div class="small" style="margin-top:6px">${st[i]} <a href="#" onclick="st[${i}]=null;draw();return false" style="color:#60a5fa">Undo</a></div>`:
+ `<div class="act"><button class="btn primary" onclick="st[${i}]='Kept as one branch: ${r.a.n.replace(/'/g,"")}. Old entries keep their names.';draw()">Same shop, keep as one</button><button class="btn" onclick="st[${i}]='Kept as two different shops.';draw()">Different shops</button><button class="btn" onclick="st[${i}]='Left for later.';draw()">Later</button></div>`}
+ </div>`).join("");}
+const CB={chain:[["FamilyMart","3 branches",41,21300],["Gyomu Super","2 branches",9,26600],["Yaoko","1 branch",14,58800]],
+ branch:[["FamilyMart · Ageo Station East Exit","once you say same shop, also the 4 entries saved as \"Famima Ageo station\"",16,8500],["FamilyMart · Ageo West","",15,7900],["FamilyMart · Omiya Sakuragicho","New",10,4900],["Gyomu Super · Ageo","",7,20800],["Gyomu Super Ageo","not checked yet",2,5800],["Yaoko · Ageo","",14,58800]]};
+function cb(el,k){el.parentNode.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b===el));cbList.innerHTML=CB[k].map(x=>`<div class="item"><div class="grow"><b style="color:#fff">${x[0]}</b><div class="small">${x[1]}</div></div><div class="amt">¥${x[3].toLocaleString()}<div class="small" style="text-align:right">${x[2]}</div></div></div>`).join("");}
+draw();cb(document.querySelector(".seg button"),"chain");
+</script></body></html>

@@ -1,0 +1,148 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preview · Your own groups and Needs classification (step 4)</title>
+<style>
+:root{--bg:#0d0d1a;--card:rgba(255,255,255,.04);--border:rgba(255,255,255,.08);--input:rgba(255,255,255,.06);--text:#e0e0e0;--muted:#8a8a99;--dim:#666;--primary:#2563eb;--accent:#7c3aed;--ok:#10b981;--warn:#f59e0b;--grocery:#10b981;--travel:#38bdf8;--other:#a78bfa;--trip:#f472b6}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0d0d1a,#1a1a2e 50%,#16213e);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+main{max-width:560px;margin:0 auto;padding:12px 12px 60px}
+.banner{font-size:11px;color:#1a1000;background:var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-weight:600}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:12px}
+.tabs button{border:0;border-radius:9px;padding:9px 4px;font:inherit;font-size:12.5px;font-weight:700;color:var(--muted);background:transparent}
+.tabs button.on{background:rgba(37,99,235,.3);color:#fff}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:14.5px;margin:0 0 2px;color:#fff}h3{font-size:12.5px;margin:12px 0 6px;color:var(--muted);font-weight:600}
+.sub{font-size:11.5px;color:var(--muted);margin:0 0 10px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.big{font-size:22px;font-weight:800;color:#fff}.small{font-size:11px;color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--input);border-radius:999px;padding:5px 10px;font-size:12px;margin:0 6px 6px 0;color:var(--text)}
+.pill b{color:#fff}.pill .x{color:var(--muted);font-weight:700;margin-left:2px;cursor:pointer}
+.btn{border:1px solid var(--border);background:var(--input);color:#fff;border-radius:10px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:650;cursor:pointer;min-height:40px}
+.btn.primary{background:var(--primary);border:0}.btn.link{background:transparent;border:0;color:#60a5fa;padding:6px 0;min-height:0}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.box{background:var(--input);border-radius:10px;padding:10px}
+.box.in{box-shadow:inset 0 0 0 1px rgba(16,185,129,.35)}.box.out{box-shadow:inset 0 0 0 1px rgba(245,158,11,.35)}
+.bar{height:9px;border-radius:5px;background:rgba(255,255,255,.07);overflow:hidden}.bar i{display:block;height:100%;border-radius:5px}
+.list .item{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)}.list .item:first-child{border-top:0}
+.amt{font-weight:700;color:#fff;white-space:nowrap}.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;background:var(--c)}
+.seg{display:inline-flex;gap:3px;background:var(--input);border-radius:9px;padding:3px}.seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;font-weight:700;padding:5px 9px;border-radius:7px}.seg button.on{background:rgba(37,99,235,.35);color:#fff}
+.q{border:1px dashed var(--trip);border-radius:12px;padding:12px;background:rgba(244,114,182,.06)}
+.q h2{color:var(--trip)}.opt{display:block;background:var(--input);border-radius:10px;padding:9px 11px;margin-top:7px;font-size:12.5px}.opt b{color:#fff}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;font-size:10.5px;text-align:center}
+.cal div{padding:5px 0;border-radius:6px;background:var(--input);color:var(--muted)}.cal .h{background:none;font-weight:700}.cal .we{color:#cbd5e1}.cal .trip{background:rgba(244,114,182,.28);color:#fff;font-weight:700}.cal .none{background:none}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:flex-end;justify-content:center;z-index:9}.sheet.on{display:flex}
+.sheet>div{background:#1a1a2e;border:1px solid var(--border);border-radius:16px 16px 0 0;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px}
+.check{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);font-size:13px}.check input{width:20px;height:20px}
+.note{font-size:11px;color:var(--dim);margin-top:8px}
+svg text{fill:var(--muted);font-size:10px}
+</style></head>
+<style>
+.tree{font-size:13px}.node{display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border)}.node:first-child{border-top:0}
+.node .tw{width:16px;color:var(--muted);text-align:center}.node .nm{flex:1;min-width:0;color:#fff}.node .meta{font-size:11px;color:var(--muted);white-space:nowrap}
+.node.l1 .nm{font-weight:700}.node.l2{padding-left:18px}.node.l3{padding-left:36px}.node.l4{padding-left:54px}.node.shop .nm{color:var(--text);font-weight:400}
+.src{font-size:10px;border-radius:999px;padding:2px 7px;background:var(--input);color:var(--muted);margin-left:4px;white-space:nowrap}
+.src.you{background:rgba(16,185,129,.15);color:#6ee7b7}.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--input);border-radius:999px;padding:6px 11px;font-size:12px;margin:0 6px 6px 0;color:var(--text);cursor:pointer}
+.chip.on{background:rgba(37,99,235,.35);border-color:#3b82f6;color:#fff}.three{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.three .box{padding:8px}.three .big{font-size:16px}.reason{font-size:10.5px;border-radius:6px;padding:2px 6px;font-weight:700}
+.r-new{background:rgba(56,189,248,.15);color:#7dd3fc}.r-cat{background:rgba(245,158,11,.15);color:#fcd34d}.r-two{background:rgba(244,114,182,.15);color:#f9a8d4}
+.badge{display:inline-block;min-width:18px;padding:1px 6px;border-radius:999px;background:var(--warn);color:#1a1000;font-size:11px;font-weight:800;text-align:center}
+.act{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.act .btn{min-height:34px;padding:6px 10px;font-size:12px}
+select.btn{appearance:auto}
+</style></head><body><main>
+<div class="banner">Preview with made-up numbers · nothing here is your real data</div>
+<div class="tabs"><button>Totals</button><button class="on">Patterns</button></div>
+
+<div class="card">
+ <h2>Look at spending by</h2><p class="sub">Pick one group or several. Picked groups are added together, each entry counted once.</p>
+ <div id="pick"></div>
+ <h3>Saved views</h3><div id="presets"></div>
+ <button class="btn link" onclick="savePreset()">+ Save this as a view</button>
+</div>
+
+<div class="card">
+ <h2 id="selTitle">Groceries</h2><p class="sub">Oct–Dec 2026 · your entries stay as they are</p>
+ <div class="three">
+  <div class="box in"><div class="small">Counted</div><div class="big" id="cAmt"></div><div class="small" id="cCnt"></div></div>
+  <div class="box out"><div class="small">Left out by you</div><div class="big" id="lAmt" style="color:var(--warn)"></div><div class="small" id="lCnt"></div></div>
+  <div class="box" style="box-shadow:inset 0 0 0 1px rgba(56,189,248,.4)"><div class="small">Not classified yet</div><div class="big" id="uAmt" style="color:#7dd3fc"></div><div class="small" id="uCnt"></div></div>
+ </div>
+ <p class="note">With nothing picked, the three add up to everything you spent. Not classified yet always shows every entry that has no group, whatever you pick: never hidden, never guessed into a group.</p>
+ <div class="list" id="selList" style="margin-top:8px"></div>
+</div>
+
+<div class="card">
+ <div class="row"><h2 class="grow">Needs classification <span class="badge" id="nsBadge"></span></h2></div>
+ <p class="sub">Shops Cost can't place in one of your groups. New entries like these appear here by themselves.</p>
+ <div class="list" id="nsList"></div>
+</div>
+
+<div class="card">
+ <div class="row"><h2 class="grow">Your groups</h2><button class="btn" style="min-height:34px;padding:6px 10px;font-size:12px" onclick="alert('Preview: add a group')">+ Group</button></div>
+ <p class="sub">Started from your categories and your shop list. Tap a group to rename it, move it, or add a group inside it. Shops show where their place came from.</p>
+ <div class="tree" id="tree"></div>
+ <p class="note"><span class="src">your category</span> from the shop's category in your shop list · <span class="src">saved branch</span> from a branch you picked · <span class="src you">you confirmed</span> you placed it here</p>
+</div>
+
+<div class="q card">
+ <h2>Question for you: what should your groups start from?</h2>
+ <div class="opt"><b>A · Your categories as the first groups</b> (recommended). Supermarket, Convenience, Restaurant… become groups, and shops with that category in your shop list go inside. You then add levels like "Groceries" on top. Shops with no category wait in Needs classification.</div>
+ <div class="opt"><b>B · Start empty.</b> You build every group yourself; until then every shop is in Needs classification.</div>
+ <p class="note">Groups, where each shop belongs, and saved views are kept on this phone first. Nothing is written onto your entries.</p>
+</div>
+</main>
+<script>
+// ── Made-up data ──
+const E=[];let id=1,seed=3;const rnd=()=>(seed=(seed*9301+49297)%233280)/233280;
+const add=(shop,amount,n)=>{for(let i=0;i<n;i++)E.push({id:id++,shop,amount:Math.round(amount*(.7+rnd()*.6))});};
+add("Yaoko",4200,14);add("Gyomu Super",3100,7);add("FamilyMart",520,26);add("Lawson",480,13);add("Seven-Eleven",610,5);
+add("JR East",320,60);add("Tobu Railway",460,12);add("HELLO CYCLING",260,18);add("Kokusai Kogyo Bus",220,6);
+add("Saizeriya",1400,10);add("Ramen Ichiban",980,6);add("Bic Camera",54800,1);add("Sakura Heights",85000,3);
+add("Gyomu Super Ageo",2900,2);add("Daiso",330,4);add("Can Do",220,2);
+const leftOut=new Set(["Sakura Heights","Bic Camera"]); // chosen in step 3
+// groups: id, name, parent, shops [ [shop, source] ]
+const G=[
+ {id:"shop",name:"Shopping"},{id:"groc",name:"Groceries",p:"shop"},
+ {id:"sup",name:"Supermarket",p:"groc",s:[["Yaoko","your category"],["Gyomu Super","your category"]]},
+ {id:"con",name:"Convenience store",p:"groc",s:[["FamilyMart","saved branch"],["Lawson","your category"],["Seven-Eleven","you confirmed"]]},
+ {id:"tr",name:"Transportation"},{id:"train",name:"Train",p:"tr",s:[["JR East","your category"],["Tobu Railway","your category"]]},
+ {id:"hc",name:"HELLO CYCLING",p:"tr",s:[["HELLO CYCLING","you confirmed"]]},{id:"bus",name:"Bus",p:"tr",s:[["Kokusai Kogyo Bus","your category"]]},
+ {id:"eat",name:"Eating out",s:[["Saizeriya","your category"],["Ramen Ichiban","your category"]]},
+ {id:"home",name:"Home",s:[["Sakura Heights","your category"]]},{id:"big",name:"Electronics",s:[["Bic Camera","your category"]]},
+];
+const NS=[{shop:"Gyomu Super Ageo",branch:"Ageo West",why:"r-new",label:"New shop",hint:"Looks like a new name. Same as Gyomu Super? You decide."},
+ {shop:"Daiso",branch:"",why:"r-cat",label:"No category",hint:"No category in your shop list."},
+ {shop:"Can Do",branch:"Ageo Station",why:"r-two",label:"In two groups",hint:"Placed in Home and in Shopping. Pick one so it isn't counted twice."}];
+const kids=p=>G.filter(g=>g.p===p);
+const shopsIn=g=>[...(g.s||[]).map(x=>x[0]),...kids(g.id).flatMap(shopsIn)];
+const yen=n=>"¥"+Math.round(n).toLocaleString();
+const sum=f=>{const a=E.filter(f);return [a.reduce((s,r)=>s+r.amount,0),a.length];};
+const sorted=new Set(G.flatMap(g=>(g.s||[]).map(x=>x[0])));
+let pick=new Set(["sup","con"]);
+let presets=JSON.parse(localStorage.getItem("preview4-presets")||"null")||[{name:"Everyday groceries",ids:["sup","con"]},{name:"Commute",ids:["train","bus"]},{name:"Transport without bikes",ids:["train","bus"]}];
+function render(){
+ // picker: every group as a chip, nested by indent marks
+ const flat=[];const walk=(p,d)=>kids(p).forEach(g=>{flat.push([g,d]);walk(g.id,d+1);});G.filter(g=>!g.p).forEach(g=>{flat.push([g,0]);walk(g.id,1);});
+ document.getElementById("pick").innerHTML=flat.map(([g,d])=>`<span class="chip ${pick.has(g.id)?"on":""}" onclick="tog('${g.id}')">${"› ".repeat(d)}${g.name}</span>`).join("");
+ document.getElementById("presets").innerHTML=presets.map((p,i)=>`<span class="chip" onclick="usePreset(${i})">★ ${p.name}</span>`).join("");
+ const shops=new Set([...pick].flatMap(i=>shopsIn(G.find(g=>g.id===i))));
+ const names=[...pick].map(i=>G.find(g=>g.id===i).name);
+ document.getElementById("selTitle").textContent=names.length?names.join(" + "):"Everything";
+ const inSel=r=>!pick.size||shops.has(r.shop);
+ const [ca,cn]=sum(r=>inSel(r)&&!leftOut.has(r.shop)&&sorted.has(r.shop)),[la,ln]=sum(r=>inSel(r)&&leftOut.has(r.shop)),[ua,un]=sum(r=>!sorted.has(r.shop));
+ cAmt.textContent=yen(ca);cCnt.textContent=cn+" entries";lAmt.textContent=yen(la);lCnt.textContent=ln+" entries";uAmt.textContent=yen(ua);uCnt.textContent=un+" entries";
+ // per shop rows, grouped by the picked groups
+ selList.innerHTML=[...pick].map(i=>{const g=G.find(x=>x.id===i);const ss=shopsIn(g);const [a,n]=sum(r=>ss.includes(r.shop)&&!leftOut.has(r.shop));
+  return `<div class="item"><div class="grow"><b style="color:#fff">${g.name}</b><div class="small">${ss.join(", ")}</div></div><div class="amt">${yen(a)}<div class="small" style="text-align:right">${n}</div></div></div>`;}).join("");
+ // needs sorting
+ nsBadge.textContent=NS.length;
+ nsList.innerHTML=NS.map((x,i)=>{const [a,n]=sum(r=>r.shop===x.shop);return `<div class="item" style="display:block"><div class="row"><div class="grow"><b style="color:#fff">${x.shop}</b>${x.branch?` <span class="small">· ${x.branch}</span>`:""}<div class="small">${n} entries · ${yen(a)}</div></div><span class="reason ${x.why}">${x.label}</span></div><div class="small" style="margin-top:3px">${x.hint}</div>
+  <div class="act"><select class="btn"><option>Put in group…</option>${flat.map(([g,d])=>`<option>${"› ".repeat(d)}${g.name}</option>`).join("")}</select>${n>1?`<button class="btn" onclick="alert('Preview: every ${x.shop} entry goes to the group you pick, now and later')">Always put ${x.shop} there</button>`:""}<button class="btn" onclick="alert('Preview: stays in Needs classification, still counted in totals')">Later</button></div></div>`;}).join("");
+ // tree
+ const row=(g,d)=>{const ss=shopsIn(g),[a,n]=sum(r=>ss.includes(r.shop));return `<div class="node l${d+1}"><span class="tw">${kids(g.id).length||g.s?"▾":""}</span><span class="nm">${g.name}</span><span class="meta">${yen(a)} · ${n}</span></div>`+
+  kids(g.id).map(k=>row(k,d+1)).join("")+(g.s||[]).map(([s,src])=>{const [a2,n2]=sum(r=>r.shop===s);return `<div class="node shop l${d+2}"><span class="tw">·</span><span class="nm">${s}<span class="src ${src==="you confirmed"?"you":""}">${src}</span></span><span class="meta">${yen(a2)} · ${n2}</span></div>`;}).join("");};
+ tree.innerHTML=G.filter(g=>!g.p).map(g=>row(g,0)).join("");
+}
+function tog(i){pick.has(i)?pick.delete(i):pick.add(i);render();}
+function usePreset(i){pick=new Set(presets[i].ids);render();}
+function savePreset(){const n=prompt("Name for this view","My view");if(!n)return;presets.push({name:n,ids:[...pick]});localStorage.setItem("preview4-presets",JSON.stringify(presets));render();}
+render();
+</script></body></html>
