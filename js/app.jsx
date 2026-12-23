@@ -1311,6 +1311,15 @@ function App({ session, onSignOut, reminderScope }) {
   // An anchor is held while you stay inside cfg.radius of it; crossing the
   // category's stay threshold records ONE stop, which then tracks its own end time.
   const stopRef = useRef({ anchor: null, since: 0, id: null, miss: 0, lastEnd: 0 });
+  // Optional shop lookup for a new unnamed stop (switch in Settings → Stop logging, off by default).
+  const autoShopEnv = useRef({ allExpenses: [], shops: [], validCats: [] });
+  const autoStopShops = (stop) => {
+    const e = autoShopEnv.current, catalogue = captureCatalogue(e.allExpenses, e.shops);
+    autoFindStopShops(stop, { cfg: getStopCfg(), branches: getBranches(), now: Date.now(), online: navigator.onLine !== false,
+      visible: document.visibilityState === "visible",
+      lookup: (pos) => hubPlacesNearby({ ...pos, mode: "cost_shops", query: "", wider: false }),
+      suggest: (res, pos) => stopShopSuggestions(res, pos, catalogue, e.allExpenses, e.validCats) }).catch(() => {});
+  };
   useEffect(() => {
     if (loading) return;
     const tick = () => {
@@ -1354,9 +1363,11 @@ function App({ session, onSignOut, reminderScope }) {
         // Re-adopt any open stop already sitting within the radius from the last 2h.
         const already = getStops().find((x) => x.status === "open" && Date.now() - x.startedAt < 7200000 && distanceMeters(x, st.anchor) <= R);
         if (already) { stopRef.current = { ...st, id: already.id }; return; }
-        pushStop({ id, region: currency, lat: st.anchor.lat, lng: st.anchor.lng, startedAt: st.since, endedAt: null, status: "open",
+        const fresh = { id, region: currency, lat: st.anchor.lat, lng: st.anchor.lng, startedAt: st.since, endedAt: null, status: "open",
           shop: pin ? pin.shop : null, category: pin ? pin.category : null,
-          place: pin ? pin.shop : null, near: hint ? (hint.areaName || hint.label) : null, pinned: !!pin });
+          place: pin ? pin.shop : null, near: hint ? (hint.areaName || hint.label) : null, pinned: !!pin };
+        pushStop(fresh);
+        if (!pin) autoStopShops(fresh);
         vibrate(12);
         stopRef.current = { ...st, id, lastEnd: Date.now() };
       }
@@ -1436,6 +1447,7 @@ function App({ session, onSignOut, reminderScope }) {
   }, [loading]);
 
   const RAW = useMemo(() => data.filter((r) => regionOf(r) === currency).flatMap(expenseLegs), [data, currency]);
+  autoShopEnv.current = { allExpenses: RAW, shops, validCats: categories.map((c) => c.name) };
   const catList = useMemo(() => [...new Set(RAW.map(r => r.category))].sort(), [RAW]);
   const years = useMemo(() => [...new Set(RAW.map(r => String(r.year)))].sort(), [RAW]);
 
@@ -2144,7 +2156,7 @@ const STOPS_KEY = "cm_stops", STOP_CFG_KEY = "cm_stop_cfg", STOPS_EVT = "cm-stop
 // supermarket 5, clothing 10, restaurant 20. Categories not listed here use
 // cfg.defaultMinutes (4). Every real category is editable in Settings → Triggers.
 const STOP_CAT_SEED = { "Convenience": 1, "Konbini": 1, "コンビニ": 1, "Supermarket": 5, "Asian shop": 5, "Café": 5, "Cafe": 5, "Clothing": 10, "Shopping": 10, "Restaurant": 20, "Daily need stuffs": 4 };
-const STOP_CFG_DEFAULT = { enabled: true, defaultMinutes: 4, radius: 70, perCat: {}, cats: {}, unknown: true, blockRadius: 80 };
+const STOP_CFG_DEFAULT = { enabled: true, defaultMinutes: 4, radius: 70, perCat: {}, cats: {}, unknown: true, blockRadius: 80, autoShops: false };
 // Stops are opt-in per category. Only categories you actually walk into and stand
 // in are seeded on — Housing, Medical, Gifts, Transportation and the like are places
 // you pay FOR, not places a dwell means anything, so they stay off unless switched on.
@@ -2284,6 +2296,69 @@ function branchBreakdown(rows, limit = 5) {
 }
 const removeStopBlock = (id) => { writeStopBlocks(getStopBlocks().filter((b) => b.id !== id)); enqueue({ table: "cost_management_stop_blocks", op: "delete", match: { id } }); };
 const blockedAt = (pos, cfg) => { const R = Number((cfg || getStopCfg()).blockRadius) || 80; return getStopBlocks().find((b) => distanceMeters(pos, b) <= R) || null; };
+// ── Find shops at stops automatically (Settings → Stop logging; OFF unless you switch it on) ──
+// A new open stop that no saved shop or branch names gets ONE lookup at its own coordinates,
+// through hubPlacesNearby (each call counts against the monthly limit, even a failed one).
+// The answer is a pick list only: nothing is saved until you log the stop. The suggestions stay
+// on this device (stop.nearbyShops / shopsLookedUpAt never go into stopToRow).
+// No lookup when: the switch is off · the stop already has a shop · one or more saved branches
+// are within 100 m (one names the stop, several ask you) · the spot is on the Never here list ·
+// the same spot (150 m) was looked up in the last 30 days (that answer is reused) · 10 automatic
+// lookups already ran today (Japan time) · the phone is offline or the app is not on screen ·
+// the monthly limit was reached this month.
+const STOP_SHOP_SPOTS_KEY = "cm_stop_shop_spots", STOP_SHOP_AUTO_KEY = "cm_stop_shop_auto";
+const STOP_SHOP_DAY_MAX = 10, STOP_SHOP_SPOT_M = 150, STOP_SHOP_SPOT_MS = 30 * 86400000, STOP_SHOP_SPOT_MAX = 200;
+const jstDay = (t) => new Date(t + 9 * 3600000).toISOString().slice(0, 10); // midnight Japan time
+const getStopShopAuto = () => { try { const v = JSON.parse(localStorage.getItem(STOP_SHOP_AUTO_KEY)); return v && typeof v === "object" ? v : {}; } catch (e) { return {}; } };
+const setStopShopAuto = (v) => { try { localStorage.setItem(STOP_SHOP_AUTO_KEY, JSON.stringify(v)); } catch (e) {} };
+const stopShopCappedNow = (now = Date.now()) => getStopShopAuto().cappedMonth === jstDay(now).slice(0, 7);
+const getStopShopSpots = () => { try { const a = JSON.parse(localStorage.getItem(STOP_SHOP_SPOTS_KEY)); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+const rememberStopShopSpot = (pos, results, now) => { try { localStorage.setItem(STOP_SHOP_SPOTS_KEY, JSON.stringify([...getStopShopSpots(), { lat: pos.lat, lng: pos.lng, t: now, results }].slice(-STOP_SHOP_SPOT_MAX))); } catch (e) {} };
+// Change a stop on this device only: not queued for sync and updatedAt left alone.
+const patchStopLocal = (id, patch) => writeStops(getStops().map((x) => (x.id === id ? { ...x, ...patch } : x)));
+// A hub answer → the stop's pick list: shop, branch, its own coordinates, distance, category guess.
+function stopShopSuggestions(res, pos, catalogue, allExpenses, validCats) {
+  const places = (res.candidates || []).filter((c) => c && typeof c === "object").map((c) => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
+  return rankCaptureShops(places, catalogue, "", pos, 300).filter((c) => captureCoordinates(c)).map((c) => {
+    const p = capturePlace(c, allExpenses, catalogue);
+    const inf = inferCategory(p.shop, allExpenses, c.place_types || [], validCats);
+    return { shop: p.shop, branch: p.place_name || "", place_id: p.place_id, lat: c.lat, lng: c.lng, _d: c.distance_m, known: c.known, cat: inf && inf.category };
+  });
+}
+// env: { cfg, branches, now, online, visible, lookup(pos) → hub reply, suggest(res, pos) → list }
+async function autoFindStopShops(stop, env) {
+  const { cfg, now } = env;
+  if (!cfg || !cfg.autoShops) return { status: "off" };
+  if (!stop || stop.status !== "open" || stop.shop || stop.shopsLookedUpAt) return { status: "skip" };
+  const pos = branchPos(stop);
+  if (!captureCoordinates(pos)) return { status: "skip" };
+  const near = branchesNear(pos, env.branches || [], stop.region || "JPY");
+  if (near.length) return { status: near.length === 1 ? "named" : "ask" };
+  if (blockedAt(pos, cfg)) return { status: "blocked" };
+  const spot = getStopShopSpots().filter((x) => now - x.t >= 0 && now - x.t < STOP_SHOP_SPOT_MS && distanceMeters(pos, x) <= STOP_SHOP_SPOT_M)
+    .sort((a, b) => distanceMeters(pos, a) - distanceMeters(pos, b))[0];
+  if (spot) {
+    const shops = (spot.results || []).map((r) => ({ ...r, _d: captureCoordinates(r) ? Math.round(distanceMeters(pos, r)) : r._d })).sort((a, b) => a._d - b._d);
+    patchStopLocal(stop.id, { nearbyShops: shops, shopsLookedUpAt: now });
+    return { status: "reused", shops };
+  }
+  if (stopShopCappedNow(now)) return { status: "capped-month" };
+  const day = jstDay(now), auto = getStopShopAuto(), n = auto.day === day ? Number(auto.n) || 0 : 0;
+  if (n >= STOP_SHOP_DAY_MAX) return { status: "daily" };
+  if (!env.online) return { status: "offline" };
+  if (!env.visible) return { status: "hidden" };
+  // Counted before the call: the hub takes its unit before asking Google, even if this fails.
+  setStopShopAuto({ ...auto, day, n: n + 1 });
+  patchStopLocal(stop.id, { shopsLookedUpAt: now });
+  let res;
+  try { ({ res } = await env.lookup(pos)); } catch (e) { return { status: "failed" }; }
+  if (res && res.status === "capped") { setStopShopAuto({ ...getStopShopAuto(), cappedMonth: day.slice(0, 7) }); return { status: "capped" }; }
+  if (!res || !Array.isArray(res.candidates)) return { status: "failed" };
+  const shops = env.suggest(res, pos).sort((a, b) => a._d - b._d);
+  rememberStopShopSpot(pos, shops, now);
+  patchStopLocal(stop.id, { nearbyShops: shops, shopsLookedUpAt: now });
+  return { status: "looked", shops };
+}
 const stopDayLabel = (s) => { const d = new Date(s.startedAt), t = new Date(); const sameDay = ymdLocal(d) === ymdLocal(t);
   return sameDay ? "today" : `${WEEKDAYS_SHORT[d.getDay()]} ${d.getDate()} ${MONTHS_SHORT[d.getMonth() + 1]}`; };
 // Nearest pin whose own radius contains the position. Pins are free to match — pure maths.
@@ -2338,12 +2413,7 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
       const { res } = await hubPlacesNearby({ ...pos, mode: "cost_shops", query: "", wider: false });
       if (res && res.status === "capped") { setLooks((p) => ({ ...p, [s.id]: { msg: "Monthly lookup limit reached. Pick the shop and type the branch." } })); return; }
       if (!res || !Array.isArray(res.candidates)) { setLooks((p) => ({ ...p, [s.id]: { msg: (res && res.reason) || "Shop search is unavailable right now." } })); return; }
-      const places = res.candidates.filter((c) => c && typeof c === "object").map((c) => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
-      const results = rankCaptureShops(places, catalogue, "", pos, 300).filter((c) => captureCoordinates(c)).map((c) => {
-        const p = capturePlace(c, allExpenses, catalogue);
-        const inf = inferCategory(p.shop, allExpenses, c.place_types || [], validCats);
-        return { shop: p.shop, branch: p.place_name || "", place_id: p.place_id, lat: c.lat, lng: c.lng, _d: c.distance_m, known: c.known, cat: inf && inf.category };
-      });
+      const results = stopShopSuggestions(res, pos, catalogue, allExpenses, validCats);
       setLooks((p) => ({ ...p, [s.id]: { results, msg: results.length ? "" : "No shops found within 300 m of this stop." } }));
       setOpenList((p) => ({ ...p, [s.id]: true }));
     } catch (e) {
@@ -2390,9 +2460,12 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
           const ready = !!dr.shop && amt > 0;
           const dup = ready && onCheckDup ? onCheckDup(s, dr.shop, amt) : null;
           const near = s.pinned ? null : nearestShopPin(s, pins);
-          const saved = nearBy[s.id] || [], look = looks[s.id] || {};
+          const saved = nearBy[s.id] || [], tapped = looks[s.id] || {};
+          // Shops found automatically at this stop (if switched on) are the pick list until you search yourself.
+          const autoShops = !tapped.results && Array.isArray(s.nearbyShops) && s.nearbyShops.length ? s.nearbyShops : null;
+          const look = autoShops ? { ...tapped, results: autoShops } : tapped;
           const choose = !dr.branch && saved.length > 1; // several saved outlets in reach: ask, never guess
-          const showList = choose || openList[s.id];
+          const showList = choose || (openList[s.id] != null ? openList[s.id] : (!!autoShops && !dr.shop));
           const hasBranch = !!String(dr.branch || "").trim();
           const isNew = hasBranch && dr.bkind !== "saved";
           return (
@@ -2412,15 +2485,15 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
               )}
               {showList && (
                 <div style={{ marginBottom: 7 }}>
-                  <div style={{ fontSize: 11, color: choose ? theme.warning : theme.textMuted, fontWeight: choose ? 700 : 500, marginBottom: 5 }}>{choose ? `${saved.length} saved branches are close together. Which one?` : "Which branch?"}</div>
+                  <div style={{ fontSize: 11, color: choose ? theme.warning : theme.textMuted, fontWeight: choose ? 700 : 500, marginBottom: 5 }}>{choose ? `${saved.length} saved branches are close together. Which one?` : autoShops ? "Shops found near this stop · pick one, nothing is saved until you log" : "Which branch?"}</div>
                   {saved.map((b) => <button key={b.id} onClick={() => pickBranch(s, b, "saved")} disabled={busy} style={optBtn(dr.bkind === "saved" && branchKey(b) === branchKey(dr))}><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 12.5, color: "#fff" }}>{b.shop}{b.branch ? " · " + b.branch : ""}</span><span style={{ fontSize: 10.5, color: theme.textMuted }}>{b._d} m · saved branch{b.visits > 1 ? ` · ${b.visits} visits` : ""}</span></span></button>)}
-                  {(look.results || []).filter((r) => !saved.some((b) => (r.place_id && b.place_id === r.place_id))).map((r, i) => <button key={(r.place_id || r.shop) + i} onClick={() => pickBranch(s, r, "lookup")} disabled={busy} style={optBtn(dr.bkind === "lookup" && dr.place_id && dr.place_id === r.place_id)}><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 12.5, color: "#fff" }}>{r.shop}{r.branch ? " · " + r.branch : ""}</span><span style={{ fontSize: 10.5, color: theme.textMuted }}>{r._d} m · {r.known ? "a shop you use · " : ""}not saved yet</span></span></button>)}
+                  {(look.results || []).filter((r) => !saved.some((b) => (r.place_id && b.place_id === r.place_id))).map((r, i) => <button key={(r.place_id || r.shop) + i} onClick={() => pickBranch(s, r, "lookup")} disabled={busy} style={optBtn(dr.bkind === "lookup" && dr.place_id && dr.place_id === r.place_id)}><span style={{ flex: 1, minWidth: 0 }}><span style={{ display: "block", fontSize: 12.5, color: "#fff" }}>{r.shop}{r.branch ? " · " + r.branch : ""}</span><span style={{ fontSize: 10.5, color: theme.textMuted }}>{r._d} m · {r.cat ? r.cat + " · " : ""}{r.known ? "a shop you use · " : ""}not saved yet</span></span></button>)}
                   <button onClick={() => clearBranch(s)} disabled={busy} style={optBtn(false)}><span style={{ fontSize: 12, color: theme.textMuted }}>None of these · pick the shop below</span></button>
                 </div>
               )}
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: theme.textMuted, marginBottom: 7, flexWrap: "wrap" }}>
                 {!s.pinned && <a href={stopMapUrl(s)} target="_blank" rel="noopener noreferrer" style={{ border: `1px solid ${theme.cardBorder}`, color: theme.primary, borderRadius: 7, padding: "3px 9px", fontSize: 11, fontWeight: 600, textDecoration: "none", flexShrink: 0 }}>📍 Map ↗</a>}
-                {!look.results && <button onClick={() => findBranch(s)} disabled={busy || look.busy} style={linkBtn}>{look.busy ? "Searching…" : "Find branch nearby"}</button>}
+                {!tapped.results && <button onClick={() => findBranch(s)} disabled={busy || tapped.busy} style={linkBtn}>{tapped.busy ? "Searching…" : autoShops ? "Search again" : "Find branch nearby"}</button>}
                 <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{look.msg || (!hasBranch && near ? `≈ ${near.d} m from ${near.shop}` : "")}</span>
                 {!hasBranch && near && dr.shop !== near.shop && <button onClick={() => setDraft(s, { shop: near.shop })} disabled={busy} style={{ ...linkBtn, flexShrink: 0 }}>Use</button>}
               </div>
@@ -2555,7 +2628,13 @@ function StopSettings() {
         </div>
         <button onClick={() => save({ enabled: !cfg.enabled })} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", borderRadius: 999, padding: "6px 13px", fontSize: 11.5, fontWeight: 700, flexShrink: 0, background: cfg.enabled ? theme.primary : theme.inputBg, color: cfg.enabled ? "#fff" : theme.textMuted, boxShadow: cfg.enabled ? "none" : `inset 0 0 0 1px ${theme.cardBorder}` }}>{cfg.enabled ? "On" : "Off"}</button>
       </div>
-      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "8px 0 12px", lineHeight: 1.5 }}>Names come from your pinned spots, triggers and saved branches — no automatic place lookups, so this adds nothing to the Google bill. A stop at one saved branch is named with it; several close together and it asks. Unrecognised stops show their coordinates; "Find branch nearby" looks up shops only when you tap it.</div>
+      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "8px 0 12px", lineHeight: 1.5 }}>Names come from your pinned spots, triggers and saved branches. A stop at one saved branch is named with it; several close together and it asks. Unrecognised stops show their coordinates; "Find branch nearby" looks up shops when you tap it.</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 9, background: theme.inputBg, borderRadius: 10, padding: "8px 10px", marginBottom: 4 }}>
+        <span style={{ flex: 1, minWidth: 0, fontSize: 12.5, color: theme.text }}>Find shops at my stops automatically</span>
+        <button aria-pressed={!!cfg.autoShops} aria-label="Find shops at my stops automatically" onClick={() => save({ autoShops: !cfg.autoShops })} style={{ border: "none", cursor: "pointer", fontFamily: "inherit", borderRadius: 999, padding: "4px 10px", fontSize: 10.5, fontWeight: 700, flexShrink: 0, background: cfg.autoShops ? theme.primary : "transparent", color: cfg.autoShops ? "#fff" : theme.textMuted, boxShadow: cfg.autoShops ? "none" : `inset 0 0 0 1px ${theme.cardBorder}` }}>{cfg.autoShops ? "On" : "Off"}</button>
+      </div>
+      <div style={{ fontSize: 10.5, color: theme.textDim, margin: "0 0 12px", lineHeight: 1.5 }}>A new stop that isn't at a saved shop looks up nearby shops once, so you can pick one when you log it. At most 10 a day; the same spot is not looked up twice in a month.</div>
+      {cfg.autoShops && stopShopCappedNow() && <div role="status" style={{ fontSize: 10.5, color: theme.textMuted, margin: "-6px 0 12px" }}>This month's shop search limit is reached, so automatic finding is paused until next month.</div>}
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 12 }}>
         <div><span style={labelStyle}>Default stay</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="0" value={cfg.defaultMinutes} onChange={(e) => save({ defaultMinutes: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>min</span></div></div>
         <div><span style={labelStyle}>Same-place radius</span><div style={{ display: "flex", alignItems: "center", gap: 6 }}><input type="number" min="20" value={cfg.radius} onChange={(e) => save({ radius: e.target.value })} style={num}/><span style={{ fontSize: 11.5, color: theme.textMuted }}>m</span></div></div>
@@ -2670,7 +2749,8 @@ async function syncPull() {
   // leaves the phone's panel on its next pull.
   const byId = {};
   getStops().forEach((x) => { byId[x.id] = x; });
-  (s.data || []).forEach((r) => { const rs = rowToStop(r), cur = byId[rs.id]; if (!cur || (rs.updatedAt || 0) >= (cur.updatedAt || 0)) byId[rs.id] = rs; });
+  // Shop suggestions live on this device only, so a newer server row keeps them.
+  (s.data || []).forEach((r) => { const rs = rowToStop(r), cur = byId[rs.id]; if (!cur || (rs.updatedAt || 0) >= (cur.updatedAt || 0)) byId[rs.id] = cur && cur.nearbyShops ? { ...rs, nearbyShops: cur.nearbyShops, shopsLookedUpAt: cur.shopsLookedUpAt } : (cur && cur.shopsLookedUpAt ? { ...rs, shopsLookedUpAt: cur.shopsLookedUpAt } : rs); });
   writeStops(Object.values(byId).sort((a, b2) => a.startedAt - b2.startedAt));
   // Blocks and cache: the queue is empty by the time we get here, so the server
   // is authoritative — that is what lets a removal propagate instead of coming back.
