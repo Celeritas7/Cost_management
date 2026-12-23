@@ -74,6 +74,7 @@ Object.assign(context, {
   hubPlacesNearby: async () => { lookups++; return { http: 200, res: { status: 'fetched', candidates: [{ name: 'Hoshi Mart Minato-dai', place_id: 'p-new', lat: 35.9, lng: 139.6, types: ['supermarket'], distance_m: 28 }] } }; },
 });
 context.saveBranch = b => { saved.push(b); return b; };
+vm.runInContext(cut('function stopShopSuggestions(', '// env:'), context); // the shared pick-list mapping
 vm.runInContext(babel.babelTransform(cut('function StopsPanel({', '\nfunction BranchBackfillPanel'), 'panel.jsx', false, [], []).code, context);
 const onLog = async (s, x) => { logs.push(x); return { ok: true }; };
 const nodes = n => !n || typeof n !== 'object' ? [] : Array.isArray(n) ? n.flatMap(nodes) : [n, ...nodes(n.props?.children)];

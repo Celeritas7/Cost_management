@@ -88,7 +88,7 @@ const env = (over = {}) => ({ signedIn: true, now: NOW, region: 'JPY', stops: []
   // and reads the stay from the views Akatsuki's contract names.
   const app = cut('// A tapped "Shopped here?" notification', '// Dwell evaluator');
   assert.ok(app.indexOf('stripShopPromptLink()') < app.indexOf('resolveShopPrompt('), 'address cleaned once, before the lookup');
-  assert.match(app, /pushStop\(r\.stop\); setStopsOpen\(true\)/); assert.match(app, /blockedAt\(pos\)/);
+  assert.match(app, /pushStop\(r\.stop\); if \(!r\.stop\.shop\) autoStopShops\(r\.stop\); setStopsOpen\(true\)/, 'an unnamed stay gets the optional automatic shop lookup'); assert.match(app, /blockedAt\(pos\)/);
   assert.match(cut('const signOut=()=>authControl', 'if (!ready) return'), /resolveShopPrompt\(link,\{signedIn:false\}\)/);
   const look = cut('async function hubStayLookup', '\n}\n');
   assert.match(look, /akatsuki_visits_recent/); assert.match(look, /\.eq\("since", since\)/);
