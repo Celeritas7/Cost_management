@@ -1,4 +1,4 @@
-const RELEASE = '104';
+const RELEASE = '105';
 const SHELL = 'cm-shell-v' + RELEASE;
 const DATA = 'cm-data-v1';
 const ASSETS = [

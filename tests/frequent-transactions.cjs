@@ -12,6 +12,9 @@ const ctx={console,expenseRecord:r=>r,hasReturnJourney:r=>r.return_amount!=null,
  useTheme:()=>({theme:{},inputStyle:{},currency:'JPY',fetchData(){}}),
  useExpenseMutations:()=>({modals:null,insertExpense:r=>{writes.push(r);return new Promise(resolve=>resolveSave=resolve);}})};
 vm.createContext(ctx);
+// The ⚡ shop search hooks are covered in quick-add-bubble.cjs; this page does not search.
+Object.assign(ctx,{useShopFinder:()=>({catalogue:null,cands:null,locErr:'',search:null,capped:false,searching:false,isBusy:()=>false,locate(){throw new Error('no search on this page');},clear(){}}),
+ useCaptureEntry:()=>({form:null,saving:false,modals:null,startForm(){},cancel(){}}),shopFinderList:()=>null,captureEntryForm:()=>null,shopFinderStatus:()=>''});
 vm.runInContext(babel.babelTransform(source.slice(source.indexOf('// Frequent transaction shortcuts'),source.indexOf('function SmartEntryView')),'favourites.jsx',false,[],[]).code,ctx);
 const rows=[
 {id:1,shop:'Mart',category:'Food',place_name:'East',amount:120,date:'2026-11-01'},

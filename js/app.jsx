@@ -6670,6 +6670,11 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
   const [quickOpen, setQuickOpen] = useState(false), [clock, setClock] = useState(() => Date.now());
   const keyboardUp = useKeyboardUp();
   const [currentPos, setCurrentPos] = useState(null);
+  // ⚡ also finds shops near you, the same search as Smart > Capture (one lookup per tap at most).
+  const finder = useShopFinder(allExpenses);
+  const [shopQuery, setShopQuery] = useState("");
+  const [shopAdded, setShopAdded] = useState(false);
+  const shopEntry = useCaptureEntry(allExpenses, finder.catalogue, () => { setShopAdded(true); setShopQuery(""); });
   useEffect(() => {
     if (!compact) return;
     const refresh = () => { setClock(Date.now()); setCurrentPos(window.cm?.pos || null); };
@@ -6715,7 +6720,13 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
   const freshPosition = [position, currentPos].filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && clock - p.t < 120000 && clock - p.t >= -5000 && (p.acc == null || p.acc <= 500)).sort((a,b) => b.t - a.t)[0] || null;
   const quickItems = quickEntrySuggestions(options, selected, locations, favouriteAreas, stopPins, freshPosition, filters.area, new Date(clock));
   const quickReady = quickItems.length > 0 && (!!freshPosition || !!filters.area);
-  const openQuick = () => { setClock(Date.now()); setCurrentPos(window.cm?.pos || null); setQuickOpen(true); };
+  const openQuick = () => {
+    setClock(Date.now()); setCurrentPos(window.cm?.pos || null); setQuickOpen(true); setShopAdded(false); setShopQuery("");
+    // Started by the tap only (never on render). Reuses the last answer within 2 minutes and 50 m.
+    finder.locate("", false, { reuse: true });
+  };
+  const searchShops = (query, wider = false) => { if (!finder.isBusy()) finder.locate(query, wider, { reuse: true }); };
+  const pickShop = c => { setQuickOpen(false); setShopAdded(false); shopEntry.startForm(c.name, c.place_types || [], c); };
   const manage = () => { try { localStorage.setItem("cm_smart_seg", "favourites"); } catch {} setView("smart"); };
   const toggle = key => {
     const next = selected.includes(key) ? selected.filter(x => x !== key) : [...selected, key];
@@ -6739,13 +6750,26 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
   const card = { padding:16, borderRadius:12, border:`1px solid ${theme.cardBorder}`, background:theme.cardBg };
   return <div style={{maxWidth:560,margin:"0 auto"}}>
     {compact ? (<>
-      {!quickOpen && !form && !keyboardUp && <button type="button" aria-label={quickReady ? "Quick add — suggestions ready" : "Quick add"} title="Quick add" aria-haspopup="dialog" onClick={openQuick}
+      {!quickOpen && !form && !shopEntry.form && !keyboardUp && <button type="button" aria-label={quickReady ? "Quick add — suggestions ready" : "Quick add"} title="Quick add" aria-haspopup="dialog" onClick={openQuick}
         style={{position:"fixed",right:18,bottom:"calc(88px + env(safe-area-inset-bottom))",width:54,height:54,borderRadius:"45% 55% 49% 51%",border:`1px solid ${theme.primary}`,background:theme.cardBg,color:theme.primary,boxShadow:"0 4px 18px rgba(0,0,0,.35)",zIndex:210,cursor:"pointer",fontSize:26}}>
         <span aria-hidden="true">⚡</span>{quickReady && <span data-quick-ready="true" aria-hidden="true" style={{position:"absolute",top:3,right:3,width:10,height:10,borderRadius:"50%",background:theme.success,border:`2px solid ${theme.cardBg}`}}/>}
       </button>}
       {quickOpen && <Modal sheet onClose={() => setQuickOpen(false)}>
         <div role="dialog" aria-label="Quick add">
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><h3 style={{color:theme.text,margin:0}}>Quick add</h3><button type="button" aria-label="Close quick add" style={button} onClick={() => setQuickOpen(false)}>×</button></div>
+          {shopAdded && <p role="status" style={{fontSize:13,color:theme.success,margin:"8px 0 0"}}>Expense added.</p>}
+          <h4 style={{color:theme.text,margin:"12px 0 4px",fontSize:14}}>Shops near you</h4>
+          {finder.searching && !finder.search?.query && <p role="status" style={{fontSize:13,color:theme.textMuted,margin:"4px 0"}}>Finding shops…</p>}
+          {finder.locErr && <p role="status" style={{fontSize:13,color:theme.warning,margin:"4px 0"}}>{finder.locErr}</p>}
+          {shopFinderList({ theme, cands: finder.cands, disabled: finder.searching, onPick: pickShop, buttonStyle: {...button,fontSize:14,fontWeight:650} })}
+          <form onSubmit={e => { e.preventDefault(); if (shopQuery.trim()) searchShops(shopQuery.trim()); }} style={{display:"flex",gap:8,marginTop:10}}>
+            <input type="search" aria-label="Quick add shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={shopQuery} disabled={finder.searching}
+              onChange={e => setShopQuery(e.target.value)} style={{...inputStyle,minWidth:0,flex:1,fontSize:16}}/>
+            <button type="submit" style={button} disabled={finder.searching || !shopQuery.trim()}>{finder.searching && finder.search?.query ? "Searching…" : "Search nearby"}</button>
+          </form>
+          {finder.search?.query && !finder.search.wider && !finder.searching && !finder.capped && <button type="button" style={{...button,background:"transparent",border:0,color:theme.primary,padding:"8px 0"}} onClick={() => searchShops(finder.search.query, true)}>Search farther · 3 km</button>}
+          <div aria-live="polite" style={{fontSize:11,color:theme.textMuted,marginTop:6}}>{shopFinderStatus(finder)}</div>
+          <h4 style={{color:theme.text,margin:"16px 0 4px",fontSize:14}}>Favourites</h4>
           <p style={{fontSize:12,color:theme.textMuted}}>{filters.area ? "Selected area" : freshPosition ? "Near you · within 1 km of saved areas" : "Time matches · location not checked"} · local time {new Date(clock).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</p>
           <div style={{display:"flex",gap:8,marginBottom:12}}><button type="button" style={button} disabled={locating} onClick={locate}>{locating ? "Locating…" : "Near me"}</button><button type="button" style={button} onClick={manage}>Manage</button></div>
           <select aria-label="Quick add area" style={{...inputStyle,minHeight:44,marginBottom:12}} value={filters.area} onChange={e => setFilters({...filters,area:e.target.value})}><option value="">Use current location</option>{favouriteAreas.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
@@ -6813,6 +6837,12 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
       {!favourites.length && <p style={{color:theme.textMuted,textAlign:"center",padding:16}}>No favourites match this location. Try All locations, or choose transactions and assign their areas.</p>}
     </div>}
 </>)}
+    {compact && shopEntry.form && <Modal sheet onClose={() => { if (!shopEntry.saving) shopEntry.cancel(); }}>
+      <div role="dialog" aria-label="Add expense at this shop">
+        <fieldset disabled={shopEntry.saving} style={{border:0,padding:0,margin:0,minWidth:0}}>{captureEntryForm({ entry: shopEntry })}</fieldset>
+      </div>
+    </Modal>}
+    {compact && shopEntry.modals}
     {form && <Modal sheet onClose={() => { if (!saving.current) setForm(null); }}>
       <h3 style={{color:theme.text,marginTop:0}}>Review new entry</h3>
       <p style={{color:theme.text}}>{expenseShopLabel(form)} · {form.category}</p>
@@ -7741,18 +7771,149 @@ function FareBookView() {
 
 // ═══ PHASE C — Location-based Shop Capture + category inference ═══
 function ShopCaptureView({ allExpenses }) {
-  const { theme, inputStyle, labelStyle, supabase, fetchData, categories, currency, shops = [], stopPins = [], branchPins = [] } = useTheme();
+  const { theme, inputStyle } = useTheme();
+  const finder = useShopFinder(allExpenses);
+  const [manualName, setManualName] = useState("");
+  const entry = useCaptureEntry(allExpenses, finder.catalogue, () => { finder.clear(); setManualName(""); });
+  const { form, saving, saved } = entry;
+  const locate = (query = "", wider = false) => {
+    if (finder.isBusy()) return;
+    entry.reset();
+    finder.locate(query, wider);
+  };
+  const { cands, locErr, search, searching, capped } = finder;
+  const buttonStyle = { minHeight: 44, padding: "10px 14px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 14, fontWeight: 650, cursor: "pointer" };
+  const linkStyle = { ...buttonStyle, background: "transparent", color: theme.primary, border: 0, marginRight: 8, padding: "8px 0" };
+  return (
+    <div className="cm-fade" style={{ maxWidth: 560, margin: "0 auto" }}>
+      <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+      <div style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: 16 }}>
+        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><Icon name="crosshair" size={15}/>Capture this shop</div>
+        <button type="button" onClick={() => { setManualName(""); locate(); }} disabled={searching || !!form} style={{ ...buttonStyle, width: "100%", background: theme.primary, color: "#fff", border: 0 }}>{searching && !search?.query ? "Finding shops…" : "📍 Find shops near me"}</button>
+        {!form && <>
+          <form onSubmit={e => { e.preventDefault(); if (manualName.trim()) locate(manualName.trim()); }} style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <input type="search" aria-label="Shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={manualName} disabled={searching}
+              onChange={e => { setManualName(e.target.value); finder.clear(); entry.reset(); }}
+              style={{ ...inputStyle, minWidth: 0, flex: 1, fontSize: 16 }}/>
+            <button type="submit" style={buttonStyle} disabled={searching || !manualName.trim()}>{searching && search?.query ? "Searching…" : "Search nearby"}</button>
+          </form>
+          <div style={{ marginTop: 8, fontSize: 12, color: theme.textMuted }} aria-live="polite">{shopFinderStatus(finder)}</div>
+          {locErr && <p role="status" style={{ fontSize: 13, color: theme.warning }}>{locErr}</p>}
+          {shopFinderList({ theme, cands, disabled: searching, onPick: c => entry.startForm(c.name, c.place_types || [], c), buttonStyle })}
+          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.query, true)}>Search farther · 3 km</button>}
+          {manualName.trim() && <button type="button" style={linkStyle} disabled={searching} onClick={() => { finder.setLocErr(""); entry.startForm(manualName.trim(), []); }}>Use typed name manually</button>}
+        </>}
+        {saved && !form && <div role="status" style={{ fontSize: 13, color: theme.success, marginTop: 10 }}>Expense added.</div>}
+      </div>
+      {form && <div className="cm-slide-in" style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: 16, marginTop: 14 }}>{captureEntryForm({ entry })}</div>}
+      </fieldset>
+      {entry.modals}
+    </div>
+  );
+}
+
+// ── Find shops near me, shared by Smart > Capture and the ⚡ Quick add sheet ──
+// Your saved shop and branch pins come first (free); then at most ONE lookup through the hub
+// (hubPlacesNearby → akatsuki-places-nearby, which counts against the monthly limit even when
+// it fails). Quick add passes { reuse: true }: a second tap within 2 minutes and 50 m of the
+// last search shows the same results again instead of asking Google twice.
+const SHOP_FINDER_REUSE_MS = 120000, SHOP_FINDER_REUSE_M = 50;
+let shopFinderLast = null; // { pos, at, query, wider, cands, candSource, capped, err, hubCalls }
+function shopFinderReusable(last, pos, query, wider, now = Date.now()) {
+  return !!(last && pos && last.query === query && last.wider === wider && now - last.at >= 0 && now - last.at < SHOP_FINDER_REUSE_MS
+    && distanceMeters(last.pos, pos) <= SHOP_FINDER_REUSE_M);
+}
+// The position Cost already keeps (window.cm.pos, from the one existing watch), when it is fresh
+// and precise enough. Saves a GPS fix on the ⚡ tap; null means "ask once".
+function freshKeptPosition(now = Date.now()) {
+  const p = window.cm && window.cm.pos;
+  if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lng) || !Number.isFinite(p.t)) return null;
+  if (now - p.t < -5000 || now - p.t > 60000 || (p.acc != null && p.acc > 150)) return null;
+  return { lat: p.lat, lng: p.lng };
+}
+function shopFinderStatus(f) {
+  const base = f.capped ? "Monthly lookup limit reached" : f.candSource === "reused" ? "Same search as a moment ago · free"
+    : f.candSource === "cache" ? "Remembered search · free" : f.candSource === "google" ? "Google · 1 lookup" : "Saved pins and remembered searches are free.";
+  return base + (f.hubCalls != null ? ` · ${f.hubCalls} lookups this month` : "");
+}
+function useShopFinder(allExpenses) {
+  const { shops = [], stopPins = [], branchPins = [] } = useTheme();
   const [hubCalls, setHubCalls] = useState(null); // this month's count, as the hub reports it
   const [capped, setCapped] = useState(false);
   const [candSource, setCandSource] = useState(null);
   const [search, setSearch] = useState(null);
-  const lookupBusy = useRef(false);
-  const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
-  const { insertExpense, modals } = useExpenseMutations({ onChange: fetchData });
   const [locState, setLocState] = useState("idle");
   const [cands, setCands] = useState(null);
   const [locErr, setLocErr] = useState("");
-  const [manualName, setManualName] = useState("");
+  const lookupBusy = useRef(false);
+  const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
+  const clear = () => { setSearch(null); setCands(null); setLocErr(""); setCandSource(null); setCapped(false); };
+  const show = (m) => { setCands(m.cands); setCandSource(m.candSource); setCapped(!!m.capped); setLocErr(m.err || ""); if (m.hubCalls != null) setHubCalls(m.hubCalls); };
+  const locate = async (query = "", wider = false, { reuse = false } = {}) => {
+    if (lookupBusy.current) return;
+    lookupBusy.current = true;
+    setLocState("locating"); setLocErr(""); setCands(null);
+    setCandSource(null); setCapped(false); setSearch({ query, wider });
+    try {
+      const kept = reuse ? freshKeptPosition() : null;
+      const fix = kept ? null : await new Promise((resolve, reject) => {
+        if (!navigator.geolocation) { reject(new Error("Location is unavailable. You can enter the shop manually.")); return; }
+        navigator.geolocation.getCurrentPosition(resolve, () => reject(new Error("Couldn’t get your location. Allow location access or enter the shop manually.")),
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+      });
+      const pos = kept || { lat: fix.coords.latitude, lng: fix.coords.longitude };
+      const radius = query ? (wider ? 3000 : 750) : 300;
+      if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
+      if (reuse && shopFinderReusable(shopFinderLast, pos, query, wider)) { show({ ...shopFinderLast, candSource: shopFinderLast.capped ? null : "reused" }); return; }
+      const pins = capturePinCandidates([...stopPins, ...branchPins]);
+      const local = rankCaptureShops(pins, catalogue, query, pos, radius);
+      setCands(local);
+      if (local.length === 5 || navigator.onLine === false) {
+        if (!local.length) setLocErr("Offline. No matching saved shops nearby. You can enter the shop manually.");
+        return;
+      }
+      const remember = (m) => { if (reuse) shopFinderLast = { pos, at: Date.now(), query, wider, ...m }; show(m); };
+      const { res } = await hubPlacesNearby({ ...pos, mode: "cost_shops", query, wider });
+      const calls = res?.calls != null ? res.calls : null;
+      if (calls != null) setHubCalls(calls);
+      if (res?.status === "capped") { remember({ cands: local, candSource: null, capped: true, hubCalls: calls, err: "Monthly lookup limit reached. Choose a saved shop or enter the name manually." }); return; }
+      if (!Array.isArray(res?.candidates)) throw new Error(res?.reason || "Shop search is unavailable. You can enter the name manually.");
+      const places = res.candidates.filter(c => c && typeof c === "object").map(c => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
+      const results = rankCaptureShops([...places, ...pins], catalogue, query, pos, radius);
+      remember({ cands: results, candSource: res.cached ? "cache" : "google", capped: false, hubCalls: calls,
+        err: results.length ? "" : (query ? `No shops matching “${query}” within ${wider ? "3 km" : "750 m"}.` : "No shops found within 300 m. Try a shop name.") });
+    } catch (e) {
+      setLocErr(e.blocked ? "Shop search is offline. You can enter the name manually." : (e.message || "Couldn’t search nearby shops."));
+    } finally {
+      lookupBusy.current = false; setLocState("idle");
+    }
+  };
+  return { catalogue, cands, locErr, setLocErr, search, capped, candSource, hubCalls, searching: locState === "locating",
+    isBusy: () => lookupBusy.current, locate, clear };
+}
+// Plain render helpers (no hooks of their own), so both screens can call them inline.
+function shopFinderList({ theme, cands, disabled, onPick, buttonStyle }) {
+  if (!cands?.length) return null;
+  return <div className="cm-slide-in" style={{ display: "grid", gap: 6 }}>
+    {[true, false].map(known => {
+      const group = cands.filter(c => c.known === known);
+      if (!group.length) return null;
+      return <div key={String(known)} style={{ display: "grid", gap: 6 }}>
+        <strong style={{ fontSize: 13, color: theme.textMuted, marginTop: 10 }}>{known ? "Your shops nearby" : "Other nearby shops"}</strong>
+        {group.map(c => <button type="button" key={c.place_id || c.name + (c.pin_key || c.address)} disabled={disabled} onClick={() => onPick(c)}
+          style={{ ...buttonStyle, display: "flex", alignItems: "center", gap: 10, textAlign: "left", width: "100%" }}>
+          <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{c.name}{(c.place_name || c.address) && <span style={{ display: "block", fontSize: 13, fontWeight: 400, color: theme.textMuted }}>{c.place_name || c.address}</span>}{c.known && <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: theme.textMuted }}>{c.priority >= 2 ? "Saved location" : "Familiar shop"}</span>}</span>
+          {c.distance_m != null && <span style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{c.distance_m} m</span>}
+        </button>)}
+      </div>;
+    })}
+  </div>;
+}
+// The add form behind a picked shop: category guessed, branch kept, and the branch saved only
+// because you picked a shop that has one (your pick is the yes).
+function useCaptureEntry(allExpenses, catalogue, onSaved) {
+  const { theme, inputStyle, labelStyle, categories, currency, fetchData } = useTheme();
+  const { insertExpense, modals } = useExpenseMutations({ onChange: fetchData });
   const [form, setForm] = useState(null);
   const [infer, setInfer] = useState(null);
   const [saved, setSaved] = useState(false);
@@ -7768,45 +7929,12 @@ function ShopCaptureView({ allExpenses }) {
     // The outlet's own coordinates ride along so a confirmed pick can join the branch list.
     setForm({ ...place, category: inf.category, amount: "", date: ymdToday(), notes: "", lat: candidate.lat, lng: candidate.lng });
   };
-  const locate = async (query = "", wider = false) => {
-    if (lookupBusy.current) return;
-    lookupBusy.current = true;
-    setLocState("locating"); setLocErr(""); setCands(null); setSaved(false); setForm(null);
-    setCandSource(null); setCapped(false); setSearch({ query, wider });
-    try {
-      const fix = await new Promise((resolve, reject) => {
-        if (!navigator.geolocation) { reject(new Error("Location is unavailable. You can enter the shop manually.")); return; }
-        navigator.geolocation.getCurrentPosition(resolve, () => reject(new Error("Couldn’t get your location. Allow location access or enter the shop manually.")),
-          { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
-      });
-      const pos = { lat: fix.coords.latitude, lng: fix.coords.longitude };
-      const radius = query ? (wider ? 3000 : 750) : 300;
-      if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
-      const pins = capturePinCandidates([...stopPins, ...branchPins]);
-      const local = rankCaptureShops(pins, catalogue, query, pos, radius);
-      setCands(local);
-      if (local.length === 5 || navigator.onLine === false) {
-        if (!local.length) setLocErr("Offline. No matching saved shops nearby. You can enter the shop manually.");
-        return;
-      }
-      const { res } = await hubPlacesNearby({ ...pos, mode: "cost_shops", query, wider });
-      if (res?.calls != null) setHubCalls(res.calls);
-      if (res?.status === "capped") { setCapped(true); setLocErr("Monthly lookup limit reached. Choose a saved shop or enter the name manually."); return; }
-      if (!Array.isArray(res?.candidates)) throw new Error(res?.reason || "Shop search is unavailable. You can enter the name manually.");
-      const places = res.candidates.filter(c => c && typeof c === "object").map(c => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
-      const results = rankCaptureShops([...places, ...pins], catalogue, query, pos, radius);
-      setCapped(false); setCandSource(res.cached ? "cache" : "google"); setCands(results);
-      if (!results.length) setLocErr(query ? `No shops matching “${query}” within ${wider ? "3 km" : "750 m"}.` : "No shops found within 300 m. Try a shop name.");
-    } catch (e) {
-      setLocErr(e.blocked ? "Shop search is offline. You can enter the name manually." : (e.message || "Couldn’t search nearby shops."));
-    } finally {
-      lookupBusy.current = false; setLocState("idle");
-    }
-  };
+  const reset = () => { setSaved(false); setForm(null); };
+  const cancel = () => { setForm(null); setInfer(null); };
   const confirm = async () => {
-    if (savingRef.current || !form) return;
+    if (savingRef.current || !form) return false;
     const amt = Number(form.amount);
-    if (!Number.isInteger(amt) || amt <= 0 || amt > 2147483647 || !form.shop.trim() || !form.category || !form.date) return;
+    if (!Number.isInteger(amt) || amt <= 0 || amt > 2147483647 || !form.shop.trim() || !form.category || !form.date) return false;
     savingRef.current = true; setSaving(true);
     try {
       const res = await insertExpense({ region: currency, date: form.date, category: form.category,
@@ -7815,89 +7943,49 @@ function ShopCaptureView({ allExpenses }) {
       // A shop you picked with a branch and a location becomes a saved outlet (your pick is the yes).
       if (res.ok && (form.place_name || "").trim() && captureCoordinates(branchPos(form)))
         saveBranch({ region: currency, shop: form.shop.trim(), branch: form.place_name.trim(), place_id: form.place_id || null, lat: form.lat, lng: form.lng, source: "capture" });
-      if (res.ok) { setSaved(true); setForm(null); setCands(null); setInfer(null); setManualName(""); setSearch(null); setLocErr(""); }
+      if (res.ok) { setSaved(true); setForm(null); setInfer(null); if (onSaved) onSaved(); }
+      return !!res.ok;
     } finally { savingRef.current = false; setSaving(false); }
   };
   const amtNum = form ? Number(form.amount) : NaN;
   const canConfirm = !saving && form && Number.isInteger(amtNum) && amtNum > 0 && amtNum <= 2147483647 && form.shop.trim() && form.category && form.date;
+  return { form, setForm, infer, saved, saving, canConfirm, startForm, reset, cancel, confirm, modals, ui: { theme, inputStyle, labelStyle, categories } };
+}
+function captureEntryForm({ entry, onDone }) {
+  const { theme, inputStyle, labelStyle, categories } = entry.ui;
+  const { form, setForm, infer, saving, canConfirm } = entry;
+  if (!form) return null;
   const stepBadge = infer && (
     <span style={{ fontSize: 10, fontWeight: 700, color: infer.step === 4 ? theme.warning : theme.success, background: `${infer.step === 4 ? theme.warning : theme.success}16`, border: `1px solid ${infer.step === 4 ? theme.warning : theme.success}44`, borderRadius: 8, padding: "2px 7px", whiteSpace: "nowrap" }}>
       step {infer.step} · {infer.step === 3 ? `like “${infer.matchedShop}”` : CASCADE_LABELS[infer.step]}
     </span>
   );
-  const searching = locState === "locating";
-  const buttonStyle = { minHeight: 44, padding: "10px 14px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 14, fontWeight: 650, cursor: "pointer" };
-  const linkStyle = { ...buttonStyle, background: "transparent", color: theme.primary, border: 0, marginRight: 8, padding: "8px 0" };
-  return (
-    <div className="cm-fade" style={{ maxWidth: 560, margin: "0 auto" }}>
-      <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-      <div style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: 16 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><Icon name="crosshair" size={15}/>Capture this shop</div>
-        <button type="button" onClick={() => { setManualName(""); locate(); }} disabled={searching || !!form} style={{ ...buttonStyle, width: "100%", background: theme.primary, color: "#fff", border: 0 }}>{searching && !search?.query ? "Finding shops…" : "📍 Find shops near me"}</button>
-        {!form && <>
-          <form onSubmit={e => { e.preventDefault(); if (manualName.trim()) locate(manualName.trim()); }} style={{ display: "flex", gap: 8, marginTop: 10 }}>
-            <input type="search" aria-label="Shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={manualName} disabled={searching}
-              onChange={e => { setManualName(e.target.value); setSearch(null); setCands(null); setLocErr(""); setSaved(false); }}
-              style={{ ...inputStyle, minWidth: 0, flex: 1, fontSize: 16 }}/>
-            <button type="submit" style={buttonStyle} disabled={searching || !manualName.trim()}>{searching && search?.query ? "Searching…" : "Search nearby"}</button>
-          </form>
-          <div style={{ marginTop: 8, fontSize: 12, color: theme.textMuted }} aria-live="polite">
-            {capped ? "Monthly lookup limit reached" : candSource === "cache" ? "Remembered search · free" : candSource === "google" ? "Google · 1 lookup" : "Saved pins and remembered searches are free."}
-            {hubCalls != null && ` · ${hubCalls} lookups this month`}
-          </div>
-          {locErr && <p role="status" style={{ fontSize: 13, color: theme.warning }}>{locErr}</p>}
-          {cands?.length > 0 && <div className="cm-slide-in" style={{ display: "grid", gap: 6 }}>
-            {[true, false].map(known => {
-              const group = cands.filter(c => c.known === known);
-              if (!group.length) return null;
-              return <div key={String(known)} style={{ display: "grid", gap: 6 }}>
-                <strong style={{ fontSize: 13, color: theme.textMuted, marginTop: 10 }}>{known ? "Your shops nearby" : "Other nearby shops"}</strong>
-                {group.map(c => <button type="button" key={c.place_id || c.name + (c.pin_key || c.address)} disabled={searching} onClick={() => startForm(c.name, c.place_types || [], c)}
-                  style={{ ...buttonStyle, display: "flex", alignItems: "center", gap: 10, textAlign: "left", width: "100%" }}>
-                  <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{c.name}{(c.place_name || c.address) && <span style={{ display: "block", fontSize: 13, fontWeight: 400, color: theme.textMuted }}>{c.place_name || c.address}</span>}{c.known && <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: theme.textMuted }}>{c.priority >= 2 ? "Saved location" : "Familiar shop"}</span>}</span>
-                  {c.distance_m != null && <span style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{c.distance_m} m</span>}
-                </button>)}
-              </div>;
-            })}
-          </div>}
-          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.query, true)}>Search farther · 3 km</button>}
-          {manualName.trim() && <button type="button" style={linkStyle} disabled={searching} onClick={() => { setLocErr(""); startForm(manualName.trim(), []); }}>Use typed name manually</button>}
-        </>}
-        {saved && !form && <div role="status" style={{ fontSize: 13, color: theme.success, marginTop: 10 }}>Expense added.</div>}
-      </div>
-
-      {form && (
-        <div className="cm-slide-in" style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: 16, marginTop: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>Confirm entry</span>
-            {stepBadge}
-          </div>
-          <label style={labelStyle}>Shop</label>
-          <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null, lat: null, lng: null })} style={{ ...inputStyle, marginBottom: 8 }}/>
-          <label style={labelStyle}>Place / branch (optional)</label>
-          <input aria-label="Place / branch" value={form.place_name || ""} onChange={(e) => setForm({ ...form, place_name: e.target.value, place_id: null })} placeholder="e.g. Ageo Station East Exit" style={{ ...inputStyle, marginBottom: 8 }}/>
-          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>Confirm the place for this purchase. If it is missing, you can enter it here.</div>
-          <div style={{ padding: 10, borderRadius: 8, background: theme.inputBg, color: theme.text, overflowWrap: "anywhere", marginBottom: 12 }}>📍 {expenseShopLabel(form)}</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-            <div><label style={labelStyle}>Amount</label><input type="number" inputMode="numeric" autoFocus value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={CUR.symbol} style={inputStyle}/></div>
-            <div><label style={labelStyle}>Date</label><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} style={{ ...inputStyle, colorScheme: "dark" }}/></div>
-          </div>
-          <label style={labelStyle}>Category — suggested, always editable</label>
-          <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} style={{ ...inputStyle, marginBottom: 8, cursor: "pointer" }}>
-            <option value="">— pick a category —</option>
-            {categories.map((c) => <option key={c.name} value={c.name}>{c.icon} {c.name}</option>)}
-          </select>
-          <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes" style={{ ...inputStyle, marginBottom: 10 }}/>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button onClick={() => { setForm(null); setInfer(null); }} style={{ flex: 1, padding: "10px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.textMuted, cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>Cancel</button>
-            <button onClick={confirm} disabled={!canConfirm} style={{ flex: 2, padding: "10px", borderRadius: 10, border: "none", background: `linear-gradient(135deg,${theme.primary},${theme.accent})`, color: "#fff", cursor: canConfirm ? "pointer" : "not-allowed", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit", opacity: canConfirm ? 1 : 0.5 }}>{saving ? "Saving…" : "Add expense"}</button>
-          </div>
-        </div>
-      )}
-      </fieldset>
-      {modals}
+  return <>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+      <span style={{ fontSize: 13, fontWeight: 700, color: "#fff" }}>Confirm entry</span>
+      {stepBadge}
     </div>
-  );
+    <label style={labelStyle}>Shop</label>
+    <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null, lat: null, lng: null })} style={{ ...inputStyle, marginBottom: 8 }}/>
+    <label style={labelStyle}>Place / branch (optional)</label>
+    <input aria-label="Place / branch" value={form.place_name || ""} onChange={(e) => setForm({ ...form, place_name: e.target.value, place_id: null })} placeholder="e.g. Ageo Station East Exit" style={{ ...inputStyle, marginBottom: 8 }}/>
+    <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>Confirm the place for this purchase. If it is missing, you can enter it here.</div>
+    <div style={{ padding: 10, borderRadius: 8, background: theme.inputBg, color: theme.text, overflowWrap: "anywhere", marginBottom: 12 }}>📍 {expenseShopLabel(form)}</div>
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+      <div><label style={labelStyle}>Amount</label><input type="number" inputMode="numeric" autoFocus value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={CUR.symbol} style={inputStyle}/></div>
+      <div><label style={labelStyle}>Date</label><input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} style={{ ...inputStyle, colorScheme: "dark" }}/></div>
+    </div>
+    <label style={labelStyle}>Category — suggested, always editable</label>
+    <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} style={{ ...inputStyle, marginBottom: 8, cursor: "pointer" }}>
+      <option value="">— pick a category —</option>
+      {categories.map((c) => <option key={c.name} value={c.name}>{c.icon} {c.name}</option>)}
+    </select>
+    <input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes" style={{ ...inputStyle, marginBottom: 10 }}/>
+    <div style={{ display: "flex", gap: 6 }}>
+      <button onClick={() => { entry.cancel(); if (onDone) onDone(false); }} style={{ flex: 1, padding: "10px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.textMuted, cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>Cancel</button>
+      <button onClick={async () => { const ok = await entry.confirm(); if (ok && onDone) onDone(true); }} disabled={!canConfirm} style={{ flex: 2, padding: "10px", borderRadius: 10, border: "none", background: `linear-gradient(135deg,${theme.primary},${theme.accent})`, color: "#fff", cursor: canConfirm ? "pointer" : "not-allowed", fontWeight: 700, fontSize: 12.5, fontFamily: "inherit", opacity: canConfirm ? 1 : 0.5 }}>{saving ? "Saving…" : "Add expense"}</button>
+    </div>
+  </>;
 }
 
 // ═══════════════════════════════════════════

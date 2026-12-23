@@ -84,9 +84,12 @@ async function main(){
     useExpenseMutations:()=>({insertExpense:async()=>({ok:true}),modals:null}),
     hubPlacesNearby:async body=>{calls.push(body);if(reject)throw Object.assign(Error('unavailable'),{blocked:true});return response;}
   };
-  const capture=new Function(...Object.keys(deps),between('function ShopCaptureView(','  const stepBadge =')+
-    '\nreturn {locate,cands,locErr,capped,candSource,locState,form};\n}\nreturn ShopCaptureView;')(...Object.values(deps));
+  // Capture's search lives in the shared useShopFinder hook (also used by the ⚡ Quick add sheet).
+  const win={cm:{pos:null}}; deps.window=win;
+  const capture=new Function(...Object.keys(deps),between('const SHOP_FINDER_REUSE_MS','// Plain render helpers')+
+    '\nreturn function(props){const f=useShopFinder(props.allExpenses);return {...f,locState:f.searching?"locating":"idle",form:null};};')(...Object.values(deps));
   const render=()=>{cursor=0;return capture({allExpenses:[]});};
+  const H2=new Function('distanceMeters','window',between('const SHOP_FINDER_REUSE_MS','function shopFinderStatus')+'\nreturn {shopFinderReusable,freshKeptPosition};')(H.distanceMeters,win);
   navigator.onLine=false;await render().locate();
   assert.equal(calls.length,0,'offline does not spend a lookup');
   assert.deepEqual(render().cands.map(x=>x.name),['Daiso']);
@@ -115,6 +118,39 @@ async function main(){
   assert.equal(calls.at(-1).wider,true);
   assert.equal(render().candSource,'cache');
   assert.deepEqual(ids(render().cands),['chain']);
-  console.log('PASS: offline, merchant-only request, local fallback, cap, denied location, named search and no automatic selection');
+  // Quick add reuse: the kept position (no new GPS fix), one lookup, and the same answer again
+  // within 2 minutes and 50 m. Capture itself never reuses.
+  let gpsAsks=0; const realGet=navigator.geolocation.getCurrentPosition;
+  navigator.geolocation.getCurrentPosition=(ok,fail,o)=>{gpsAsks++;return realGet(ok,fail,o);};
+  win.cm.pos={lat:35,lng:139,acc:12,t:Date.now()}; response={res:{candidates:[chain,cafe],calls:7}};
+  const n0=calls.length;
+  await render().locate('',false,{reuse:true});
+  assert.equal(calls.length,n0+1,'first quick tap is one lookup'); assert.equal(gpsAsks,0,'kept position, no new GPS fix');
+  assert.equal(render().candSource,'google'); assert.equal(render().hubCalls,7);
+  win.cm.pos={lat:35+20/111194.9266,lng:139,acc:12,t:Date.now()};
+  await render().locate('',false,{reuse:true});
+  assert.equal(calls.length,n0+1,'reopen within 2 minutes and 50 m reuses'); assert.equal(render().candSource,'reused');
+  assert.deepEqual(ids(render().cands),['chain','cafe']);
+  win.cm.pos={lat:35+80/111194.9266,lng:139,acc:12,t:Date.now()};
+  await render().locate('',false,{reuse:true});
+  assert.equal(calls.length,n0+2,'moved more than 50 m: a new lookup');
+  await render().locate('Daiso',false,{reuse:true});
+  assert.equal(calls.length,n0+3,'a different search is not reused');
+  await render().locate('',false);
+  assert.equal(calls.length,n0+4,'Capture without reuse always asks'); assert.equal(gpsAsks,1,'Capture takes its own single fix');
+  win.cm.pos={lat:35,lng:139,acc:12,t:Date.now()-5*60000};
+  await render().locate('',false,{reuse:true});
+  assert.equal(gpsAsks,2,'stale kept position: one GPS fix on the tap');
+  // Capped answer is remembered too, so reopening does not spend another unit.
+  win.cm.pos={lat:36,lng:139,acc:12,t:Date.now()}; response={res:{status:'capped'}};
+  const n1=calls.length; await render().locate('',false,{reuse:true}); await render().locate('',false,{reuse:true});
+  assert.equal(calls.length,n1+1,'capped: no retry on reopen'); assert.equal(render().capped,true); assert.match(render().locErr,/Monthly lookup limit/);
+  // reuse rule boundaries
+  const last={pos:{lat:35,lng:139},at:1000,query:'',wider:false};
+  assert.equal(H2.shopFinderReusable(last,{lat:35,lng:139},'',false,1000+119999),true);
+  assert.equal(H2.shopFinderReusable(last,{lat:35,lng:139},'',false,1000+120000),false);
+  assert.equal(H2.shopFinderReusable(last,{lat:35,lng:139},'',true,2000),false);
+  assert.equal(H2.shopFinderReusable(null,{lat:35,lng:139},'',false,2000),false);
+  console.log('PASS: offline, merchant-only request, local fallback, cap, denied location, named search, no automatic selection, quick-add reuse (2 min / 50 m), kept position and capped no-retry');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
