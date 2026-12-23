@@ -548,6 +548,36 @@ function applyGraphFilters(rows, f) {
   });
 }
 
+// ── GRAPH COVERAGE (v101) · says what the Overview is leaving out, so no expense is hidden silently ──
+// The year filter is seeded to the newest year, and the trend chart looks back 12 months by default.
+// Both used to hide most of the record with no sign on screen.
+const GRAPH_SPAN_KEY = "cost_management_graph_span";
+function getStoredGraphSpan() { try { const s = localStorage.getItem(GRAPH_SPAN_KEY); return s === "recent" || s === "long" || s === "all" ? s : "recent"; } catch (e) { return "recent"; } }
+function setStoredGraphSpan(s) { try { localStorage.setItem(GRAPH_SPAN_KEY, s); } catch (e) {} }
+// What the header filters (year, category, type, tag) keep out of the Overview cards.
+function overviewScope(raw, shown, f) {
+  const parts = [];
+  if (f.yearFilter && f.yearFilter !== "All") parts.push(f.yearFilter);
+  if (f.catFilter && f.catFilter !== "All") parts.push(f.catFilter);
+  if (f.typeFilter && f.typeFilter !== "All") parts.push(f.typeFilter === "fixed" ? "fixed" : f.typeFilter === "outlier" ? "outliers" : "normal");
+  if (f.tagFilter && f.tagFilter !== "All") parts.push(`#${f.tagFilter}`);
+  const hidden = raw.length - shown.length;
+  if (!parts.length || hidden <= 0) return null;
+  const sum = (rows) => rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+  return { label: parts.join(" · "), shown: shown.length, total: raw.length, hidden, hiddenSpend: sum(raw) - sum(shown) };
+}
+// Entries the trend window leaves out (before its first day or after its last).
+function outsideWindow(rows, from, to, keyOf = (e) => e.date) {
+  let before = 0, beforeSpend = 0, after = 0, afterSpend = 0;
+  rows.forEach((e) => {
+    const k = keyOf(e); if (!k) return;
+    if (from && k < from) { before += 1; beforeSpend += Number(e.amount || 0); }
+    else if (to && k > to) { after += 1; afterSpend += Number(e.amount || 0); }
+  });
+  return { before, beforeSpend, after, afterSpend, count: before + after, spend: beforeSpend + afterSpend };
+}
+// ── END GRAPH COVERAGE
+
 // Round trips are one stored record. Only reporting expands them into dated legs.
 const expenseRecord = (row) => row._record || row;
 const hasReturnJourney = (row) => { const r = expenseRecord(row); return r.return_date != null && r.return_amount != null; };
@@ -1438,8 +1468,10 @@ function App({ session, onSignOut, reminderScope }) {
   const topShops = useMemo(() => {
     const map = {};
     filtered.forEach(r => { map[r.shop] = (map[r.shop]||0) + r.amount; });
-    return Object.entries(map).map(([name,value]) => ({name,value})).sort((a,b) => b.value-a.value).slice(0,6);
+    return Object.entries(map).map(([name,value]) => ({name,value})).sort((a,b) => b.value-a.value);
   }, [filtered]);
+  const overviewHidden = useMemo(() => overviewScope(RAW, filtered, { yearFilter, catFilter, typeFilter, tagFilter }), [RAW, filtered, yearFilter, catFilter, typeFilter, tagFilter]);
+  const showAllOverview = () => { setYearFilter("All"); setCatFilter("All"); setTypeFilter("All"); setTagFilter("All"); };
 
   const txSource = useMemo(() => allRegions ? data.flatMap(expenseLegs).filter(r => {
     if (yearFilter !== "All" && String(r.year) !== yearFilter) return false;
@@ -1547,7 +1579,7 @@ function App({ session, onSignOut, reminderScope }) {
               </div>
             )}
             {shopFilter && view === "transactions" && <button onClick={() => setShopFilter(null)} title="Clear shop filter" style={{...pillStyle(true),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}>{shopFilter} <span style={{opacity:0.7}}>×</span></button>}
-            {(view === "overview" || view === "transactions") && <button onClick={() => setFiltersOpen((o) => !o)} style={{...pillStyle(filtersOpen),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="chevronDown" size={12} style={{transform:filtersOpen?"rotate(180deg)":"none",transition:"transform .15s"}}/>Filters{(() => { const n = [catFilter,typeFilter,tagFilter].filter(f=>f!=="All").length + (allRegions?1:0); return n ? ` · ${n}` : ""; })()}</button>}
+            {(view === "overview" || view === "transactions") && <button onClick={() => setFiltersOpen((o) => !o)} style={{...pillStyle(filtersOpen),padding:"4px 10px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="chevronDown" size={12} style={{transform:filtersOpen?"rotate(180deg)":"none",transition:"transform .15s"}}/>Filters{(() => { const n = [yearFilter,catFilter,typeFilter,tagFilter].filter(f=>f!=="All").length + (allRegions?1:0); return n ? ` · ${n}` : ""; })()}</button>}
             {filtersOpen && view === "transactions" && <button onClick={() => setAllRegions((a) => !a)} title="Include entries from every region" style={{...pillStyle(allRegions),padding:"4px 10px",fontSize:11,whiteSpace:"nowrap"}}>All regions</button>}
             {filtersOpen && (view === "overview" || view === "transactions") && <>
             <select value={yearFilter} onChange={e => setYearFilter(e.target.value)} style={{background:theme.inputBg,border:`1px solid ${theme.inputBorder}`,color:theme.text,padding:"4px 8px",borderRadius:6,fontSize:11}}>
@@ -1582,7 +1614,7 @@ function App({ session, onSignOut, reminderScope }) {
               <FrequentTransactionsPanel key={"quick:" + session.user.id + ":" + currency} compact allExpenses={RAW} userId={session.user.id} />
             </>
           ) : view === "overview" ? (
-            <OverviewView {...{filtered,totalSpend,monthlyAvg,dailyAvg,monthlyData,catData,topShops}} allExpenses={RAW} />
+            <OverviewView {...{filtered,totalSpend,monthlyAvg,dailyAvg,monthlyData,catData,topShops}} allExpenses={RAW} scope={overviewHidden} onShowAll={showAllOverview} />
           ) : view === "calendar" ? (
             <CalendarView allExpenses={RAW} shopFilter={shopFilter} setShopFilter={setShopFilter} catFilter={catFilter} setCatFilter={setCatFilter} categories={categories} />
           ) : view === "meals" ? (
@@ -7941,11 +7973,14 @@ function SvgDonut({ data, getColor, height = 140 }) {
     </div>
   );
 }
-function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData, catData, topShops, allExpenses }) {
+function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData, catData, topShops, allExpenses, scope = null, onShowAll = () => {} }) {
   const { theme, getCatIcon, getCatColor, categories, shops, tags } = useTheme();
   const byBranch = useMemo(() => branchBreakdown(filtered), [filtered]);
   const [timeRange, setTimeRange] = useState("monthly"); // monthly | weekly | daily | timeline (by filing time)
-  const [span, setSpan] = useState("recent"); // recent | long | all — how far back the chart looks
+  const [span, setSpanRaw] = useState(getStoredGraphSpan); // recent | long | all — how far back the chart looks; remembered
+  const setSpan = (s) => { setSpanRaw(s); setStoredGraphSpan(s); };
+  const [allCats, setAllCats] = useState(false);
+  const [allShops, setAllShops] = useState(false);
   const isTimeline = timeRange === "timeline";
   const [playPos, setPlayPos] = useState(null); // null = whole chart; else a float bucket index
   const [playing, setPlaying] = useState(false);
@@ -8047,7 +8082,10 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
       });
     }
     const fmtLocal = (dt) => dayKey(dt);
-    return { data: buckets, gran, from: fmtLocal(fromD), to: fmtLocal(toD), noStamps: false, lagDays: lagN ? Math.round(lagSum / lagN) : null, dbTotal: before + buckets.reduce((s, b) => s + b.count, 0) };
+    // The days the buckets actually cover: a monthly window starts on the 1st, a weekly one on a Monday.
+    let winTo = null;
+    if (buckets.length) { const last = new Date(buckets[buckets.length - 1].start); if (gran === "monthly") last.setMonth(last.getMonth() + 1, 0); else if (gran === "weekly") last.setDate(last.getDate() + 6); winTo = dayKey(last); }
+    return { data: buckets, gran, from: fmtLocal(fromD), to: fmtLocal(toD), winFrom: startKey, winTo, noStamps: false, lagDays: lagN ? Math.round(lagSum / lagN) : null, dbTotal: before + buckets.reduce((s, b) => s + b.count, 0) };
   }, [graphFiltered, timeRange, span, isTimeline, bySpent, filters.dateFrom, filters.dateTo]);
   const chartData = chartInfo.data;
   // Bars show the per-period figure; in Timeline mode that is entries filed, while the area shows the running total.
@@ -8088,6 +8126,9 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
 
   // Date span the chart currently covers (for the exclusion summary).
   const windowRange = useMemo(() => ({ start: chartInfo.from, end: chartInfo.to }), [chartInfo.from, chartInfo.to]);
+  // Spend modes: entries the look-back window leaves off the chart (the timeline already counts them).
+  const outside = useMemo(() => (isTimeline || !chartData.length) ? null : outsideWindow(graphFiltered, chartInfo.winFrom, chartInfo.winTo), [graphFiltered, chartInfo.winFrom, chartInfo.winTo, isTimeline, chartData.length]);
+  const customRange = !!(filters.dateFrom || filters.dateTo);
 
   // Summary of what the active filters removed from the current window.
   const exclusionSummary = useMemo(() => {
@@ -8145,6 +8186,14 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
       {filterToast && (
         <div className="cm-toast" style={{position:"fixed",top:16,right:16,zIndex:999,padding:"10px 16px",borderRadius:10,fontSize:13,fontWeight:500,background:theme.primary,color:"#fff",boxShadow:"0 4px 16px rgba(0,0,0,0.3)"}}>
           ↺ {filterToast}
+        </div>
+      )}
+      {scope && (
+        <div className="cm-fade" style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:12,padding:"10px 12px",borderRadius:10,background:theme.inputBg,border:`1px solid ${theme.cardBorder}`,borderLeft:`3px solid ${theme.warning}`}}>
+          <div style={{fontSize:11.5,color:theme.textMuted,lineHeight:1.45}}>
+            <span style={{color:"#fff",fontWeight:700}}>Showing {scope.label} only.</span> {scope.shown} of {scope.total} entries; {scope.hidden} more ({fmt(scope.hiddenSpend)}) are left out of the totals, categories and shops.
+          </div>
+          <button onClick={() => { vibrate(10); onShowAll(); }} style={{padding:"6px 12px",borderRadius:8,border:"none",cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",background:theme.warning,color:"#fff",whiteSpace:"nowrap"}}>Show all expenses</button>
         </div>
       )}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit, minmax(120px, 1fr))",gap:10,marginBottom:16}}>
@@ -8290,6 +8339,14 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
           )}
         </div>
 
+        {outside && outside.count > 0 && (
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:10,fontSize:11,color:theme.textDim}}>
+            <span>{outside.count} {outside.count === 1 ? "entry" : "entries"} ({fmt(outside.spend)}) {outside.after && !outside.before ? "fall after" : outside.before && !outside.after ? "are before" : "fall outside"} this {customRange ? "custom range" : "window"}.</span>
+            {customRange
+              ? <button onClick={() => setFilters(f => ({ ...f, dateFrom: "", dateTo: "" }))} style={{border:"none",background:"none",color:theme.primary,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",padding:0}}>Clear dates</button>
+              : <button onClick={() => setSpan("all")} style={{border:"none",background:"none",color:theme.primary,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",padding:0}}>Show all time</button>}
+          </div>
+        )}
         {isTimeline && !chartInfo.noStamps && nB > 1 && (
           <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:10,padding:"9px 12px",borderRadius:10,background:theme.inputBg,border:`1px solid ${theme.cardBorder}`}}>
             <button onClick={playing ? () => setPlaying(false) : startPlay} title={playing ? "Pause" : "Play how the database was filled in"} style={{width:36,height:36,borderRadius:"50%",border:"none",cursor:"pointer",background:theme.warning,color:"#fff",fontSize:13,fontWeight:700,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontFamily:"inherit"}}>{playing ? "❚❚" : "▶"}</button>
@@ -8335,19 +8392,27 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
 
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit, minmax(220px, 1fr))",gap:14}}>
         <div style={{background:theme.cardBg,border:`1px solid ${theme.cardBorder}`,borderRadius:12,padding:"16px 14px"}}>
-          <h3 style={{fontSize:12,fontWeight:600,color:theme.textMuted,marginBottom:10,marginTop:0}}>Categories</h3>
+          <h3 style={{fontSize:12,fontWeight:600,color:theme.textMuted,marginBottom:10,marginTop:0}}>Categories{catData.length ? ` · ${catData.length}` : ""}{scope ? ` · ${scope.label}` : ""}</h3>
           <SvgDonut data={catData} getColor={getCatColor} height={140} />
-          <div style={{display:"flex",flexWrap:"wrap",gap:6,justifyContent:"center",marginTop:6}}>
-            {catData.slice(0,5).map((c,i) => (
-              <div key={i} style={{display:"flex",alignItems:"center",gap:3,fontSize:9,color:theme.textMuted}}>
-                <div style={{width:6,height:6,borderRadius:2,background:getCatColor(c.name)}}/>{c.name}
-              </div>
-            ))}
+          {/* Every category gets a row with its amount and share, so small ones aren't lost as slivers. */}
+          <div style={{display:"flex",flexDirection:"column",gap:5,marginTop:10}}>
+            {(allCats ? catData : catData.slice(0, 6)).map((c) => {
+              const tot = catData.reduce((s, x) => s + x.value, 0) || 1;
+              return (
+                <div key={c.name} style={{display:"flex",alignItems:"center",gap:6,fontSize:11,color:theme.textMuted}}>
+                  <div style={{width:8,height:8,borderRadius:2,flexShrink:0,background:getCatColor(c.name)}}/>
+                  <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{getCatIcon(c.name)} {c.name}</span>
+                  <span style={{color:"#fff",fontWeight:600,whiteSpace:"nowrap"}}>{fmt(c.value)}</span>
+                  <span style={{width:34,textAlign:"right",color:theme.textDim,fontVariantNumeric:"tabular-nums"}}>{Math.round((c.value / tot) * 100) || "<1"}%</span>
+                </div>
+              );
+            })}
           </div>
+          {catData.length > 6 && <button onClick={() => setAllCats(v => !v)} style={{marginTop:8,border:"none",background:"none",color:theme.primary,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",padding:0}}>{allCats ? "Show fewer" : `Show all ${catData.length} categories`}</button>}
         </div>
         <div style={{background:theme.cardBg,border:`1px solid ${theme.cardBorder}`,borderRadius:12,padding:"16px 14px"}}>
-          <h3 style={{fontSize:12,fontWeight:600,color:theme.textMuted,marginBottom:10,marginTop:0}}>Top Shops</h3>
-          {topShops.map((s,i) => {
+          <h3 style={{fontSize:12,fontWeight:600,color:theme.textMuted,marginBottom:10,marginTop:0}}>{allShops ? `All shops · ${topShops.length}` : "Top Shops"}{scope ? ` · ${scope.label}` : ""}</h3>
+          {(allShops ? topShops : topShops.slice(0, 6)).map((s,i) => {
             const pct = topShops[0]?.value ? (s.value/topShops[0].value)*100 : 0;
             return (
               <div key={i} style={{marginBottom:8}}>
@@ -8359,6 +8424,7 @@ function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData,
               </div>
             );
           })}
+          {topShops.length > 6 && <button onClick={() => setAllShops(v => !v)} style={{marginTop:2,border:"none",background:"none",color:theme.primary,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit",padding:0}}>{allShops ? "Show top 6" : `Show all ${topShops.length} shops`}</button>}
         </div>
       </div>
       {byBranch.length > 0 && (
