@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Preview · Spending patterns (step 3)</title>
+<!-- PREVIEW ONLY. Made-up sample data. Nothing here reads or changes real entries. -->
+<style>
+:root{--bg:#0d0d1a;--card:rgba(255,255,255,.04);--border:rgba(255,255,255,.08);--input:rgba(255,255,255,.06);--text:#e0e0e0;--muted:#8a8a99;--dim:#666;--primary:#2563eb;--accent:#7c3aed;--ok:#10b981;--warn:#f59e0b;--grocery:#10b981;--travel:#38bdf8;--other:#a78bfa;--trip:#f472b6}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0d0d1a,#1a1a2e 50%,#16213e);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh}
+main{max-width:560px;margin:0 auto;padding:12px 12px 60px}
+.banner{font-size:11px;color:#1a1000;background:var(--warn);border-radius:8px;padding:6px 10px;margin-bottom:10px;font-weight:600}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:12px}
+.tabs button{border:0;border-radius:9px;padding:9px 4px;font:inherit;font-size:12.5px;font-weight:700;color:var(--muted);background:transparent}
+.tabs button.on{background:rgba(37,99,235,.3);color:#fff}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:12px}
+h2{font-size:14.5px;margin:0 0 2px;color:#fff}h3{font-size:12.5px;margin:12px 0 6px;color:var(--muted);font-weight:600}
+.sub{font-size:11.5px;color:var(--muted);margin:0 0 10px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.big{font-size:22px;font-weight:800;color:#fff}.small{font-size:11px;color:var(--muted)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--input);border-radius:999px;padding:5px 10px;font-size:12px;margin:0 6px 6px 0;color:var(--text)}
+.pill b{color:#fff}.pill .x{color:var(--muted);font-weight:700;margin-left:2px;cursor:pointer}
+.btn{border:1px solid var(--border);background:var(--input);color:#fff;border-radius:10px;padding:9px 12px;font:inherit;font-size:12.5px;font-weight:650;cursor:pointer;min-height:40px}
+.btn.primary{background:var(--primary);border:0}.btn.link{background:transparent;border:0;color:#60a5fa;padding:6px 0;min-height:0}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.box{background:var(--input);border-radius:10px;padding:10px}
+.box.in{box-shadow:inset 0 0 0 1px rgba(16,185,129,.35)}.box.out{box-shadow:inset 0 0 0 1px rgba(245,158,11,.35)}
+.bar{height:9px;border-radius:5px;background:rgba(255,255,255,.07);overflow:hidden}.bar i{display:block;height:100%;border-radius:5px}
+.list .item{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)}.list .item:first-child{border-top:0}
+.amt{font-weight:700;color:#fff;white-space:nowrap}.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;background:var(--c)}
+.seg{display:inline-flex;gap:3px;background:var(--input);border-radius:9px;padding:3px}.seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;font-weight:700;padding:5px 9px;border-radius:7px}.seg button.on{background:rgba(37,99,235,.35);color:#fff}
+.q{border:1px dashed var(--trip);border-radius:12px;padding:12px;background:rgba(244,114,182,.06)}
+.q h2{color:var(--trip)}.opt{display:block;background:var(--input);border-radius:10px;padding:9px 11px;margin-top:7px;font-size:12.5px}.opt b{color:#fff}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;font-size:10.5px;text-align:center}
+.cal div{padding:5px 0;border-radius:6px;background:var(--input);color:var(--muted)}.cal .h{background:none;font-weight:700}.cal .we{color:#cbd5e1}.cal .trip{background:rgba(244,114,182,.28);color:#fff;font-weight:700}.cal .none{background:none}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.75);display:none;align-items:flex-end;justify-content:center;z-index:9}.sheet.on{display:flex}
+.sheet>div{background:#1a1a2e;border:1px solid var(--border);border-radius:16px 16px 0 0;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px}
+.check{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--border);font-size:13px}.check input{width:20px;height:20px}
+.note{font-size:11px;color:var(--dim);margin-top:8px}
+svg text{fill:var(--muted);font-size:10px}
+</style></head>
+<body><main>
+<div class="banner">Preview with made-up numbers · nothing here is your real data</div>
+<div class="tabs"><button>Totals</button><button class="on">Patterns</button></div>
+
+<!-- 1. What is counted -->
+<section class="card" id="counted">
+  <div class="row"><div class="grow"><h2>What these patterns count</h2><p class="sub" id="periodLabel">Oct–Dec 2026 · left-out spending is only hidden here, your entries stay as they are</p></div></div>
+  <div class="split">
+    <div class="box in"><div class="small">Counted</div><div class="big" id="inAmt"></div><div class="small" id="inCnt"></div></div>
+    <div class="box out"><div class="small">Left out</div><div class="big" id="outAmt" style="color:#fbbf24"></div><div class="small" id="outCnt"></div></div>
+  </div>
+  <h3>Left out of patterns</h3>
+  <div id="pills"></div>
+  <div class="row" style="gap:8px;margin-top:4px">
+    <button class="btn" onclick="openSheet()">Change what's left out</button>
+    <button class="btn primary" id="fullBtn" onclick="toggleFull()">Show full total</button>
+  </div>
+  <p class="note">Remembered on this phone. Weekend peaks are never left out automatically.</p>
+</section>
+
+<!-- 2. Groceries vs travel vs other -->
+<section class="card">
+  <div class="row"><div class="grow"><h2>Groceries, travel and everything else</h2><p class="sub">Per month, from counted spending</p></div>
+  <div class="seg" id="cmpSeg"><button class="on" data-v="month">Month</button><button data-v="week">Week</button></div></div>
+  <div id="cmpChart"></div>
+  <div class="legend"><span style="--c:var(--grocery)">Groceries (supermarket, convenience)</span><span style="--c:var(--travel)">Travel &amp; transport</span><span style="--c:var(--other)">Other</span></div>
+</section>
+
+<!-- 3. Weekday vs weekend -->
+<section class="card">
+  <h2>Weekdays and weekends</h2><p class="sub">Average spent per day · trip days shown apart</p>
+  <div class="split" style="grid-template-columns:1fr 1fr 1fr">
+    <div class="box"><div class="small">Weekday</div><div class="amt" id="wdAvg"></div></div>
+    <div class="box"><div class="small">Weekend</div><div class="amt" id="weAvg"></div></div>
+    <div class="box" style="box-shadow:inset 0 0 0 1px rgba(244,114,182,.4)"><div class="small">Trip day</div><div class="amt" id="tripAvg"></div></div>
+  </div>
+  <div id="dowChart" style="margin-top:10px"></div>
+  <p class="note">Saturday and Sunday are higher mostly from trains and eating out. That is your normal weekend, so it stays in.</p>
+</section>
+
+<!-- 4. Everyday spending by category -->
+<section class="card">
+  <h2>Everyday spending by category</h2><p class="sub">Counted spending · tap a category to see its shops</p>
+  <div class="list" id="catList"></div>
+</section>
+
+<!-- 5. Shops and visits -->
+<section class="card">
+  <h2>Shops you go to most</h2><p class="sub">Visits per month and what a visit usually costs</p>
+  <div class="list" id="shopList"></div>
+</section>
+
+<!-- 6. Supermarket trend -->
+<section class="card">
+  <h2>Supermarket spending, week by week</h2><p class="sub">Stays visible with Rent left out</p>
+  <div id="trendChart"></div>
+</section>
+
+<!-- 7. Trip days -->
+<section class="card">
+  <h2>Trip days</h2><p class="sub">Days you mark as a trip are compared separately, so a trip does not look like a normal weekend</p>
+  <div class="cal" id="cal"></div>
+  <div class="small" style="margin-top:8px">November 2026 · <span style="color:var(--trip)">■</span> Kyoto trip, 14–16 Nov · ¥61,840 over 3 days</div>
+  <div class="q" style="margin-top:12px">
+    <h2>Question for you: how would you like to mark trip days?</h2>
+    <span class="opt"><b>A · A date range with a name.</b> “Add a trip”: from, to, a name like “Kyoto”. Quick for multi-day trips.</span>
+    <span class="opt"><b>B · Tap days on this calendar.</b> Tap each day to mark or unmark it. Good for single day trips.</span>
+    <span class="opt"><b>C · Both.</b> Add a range, then tap days to adjust it.</span>
+    <p class="note" style="color:var(--muted)">Trip days would be saved on this phone only (like the left-out list). They never change your entries.</p>
+  </div>
+</section>
+</main>
+
+<!-- Sheet: change what's left out -->
+<div class="sheet" id="sheet" onclick="if(event.target===this)closeSheet()"><div>
+  <div class="row"><h2 class="grow">Leave out of patterns</h2><button class="btn" onclick="closeSheet()">Done</button></div>
+  <p class="sub">Only changes this view. Your entries are not changed.</p>
+  <h3>By kind of entry</h3><div id="sType"></div>
+  <h3>By category</h3><div id="sCat"></div>
+  <h3>By shop</h3><div id="sShop"></div>
+  <h3>Single entries</h3><div id="sOne"></div>
+</div></div>
+
+<script>
+// ── Made-up sample data, Oct–Dec 2026 (deterministic) ──
+let seed=7; const rnd=()=>(seed=(seed*9301+49297)%233280)/233280;
+const rows=[]; let id=1;
+const add=(date,shop,category,amount,type="normal")=>rows.push({id:id++,date,shop,category,amount:Math.round(amount),type});
+const trip=new Set(["2026-11-14","2026-11-15","2026-11-16"]);
+for(let d=new Date(2026,9,1);d<=new Date(2026,11,31);d.setDate(d.getDate()+1)){
+  const ymd=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"), dow=d.getDay(), we=dow===0||dow===6;
+  if(d.getDate()===1){add(ymd,"Sakura Heights","Rent",85000,"fixed");add(ymd,"Tokyo Gas","Utilities",6200+rnd()*1800,"fixed");}
+  if(trip.has(ymd)){ if(ymd==="2026-11-14"){add(ymd,"JR Central","Travel",27900);add(ymd,"Hotel Kamo","Travel",18400);} add(ymd,"Kyoto lunch","Eating out",2400+rnd()*1500); add(ymd,"Kyoto bus","Transportation",700); continue; }
+  if(!we){ add(ymd,"JR East","Transportation",316); if(rnd()<.55)add(ymd,rnd()<.6?"FamilyMart":"Lawson","Convenience",280+rnd()*520); if(rnd()<.35)add(ymd,"Office canteen","Eating out",650); if(rnd()<.18)add(ymd,"HELLO CYCLING","Transportation",130+Math.floor(rnd()*3)*130);}
+  else { if(rnd()<.8)add(ymd,"Yaoko","Supermarket",2400+rnd()*3800); if(rnd()<.6)add(ymd,"JR East","Transportation",480+rnd()*900); if(rnd()<.7)add(ymd,rnd()<.5?"Saizeriya":"Ramen Ichiban","Eating out",900+rnd()*1600); if(rnd()<.35)add(ymd,"HELLO CYCLING","Transportation",260+Math.floor(rnd()*3)*130); if(rnd()<.25)add(ymd,"Daiso","Shopping",330+rnd()*1500);}
+  if(dow===3&&rnd()<.7)add(ymd,"Gyomu Super","Supermarket",1800+rnd()*2400);
+}
+add("2026-11-28","Bic Camera","Shopping",54800,"outlier");
+const big=rows.find(r=>r.shop==="Bic Camera");
+const GROUP=c=>c==="Supermarket"||c==="Convenience"?"g":c==="Transportation"||c==="Travel"?"t":"o";
+const yen=n=>"¥"+Math.round(n).toLocaleString();
+const key="preview-left-out";
+let left=JSON.parse(localStorage.getItem(key)||"null")||{types:["fixed"],cats:["Rent"],shops:[],ids:[big.id]}, full=false;
+const save=()=>localStorage.setItem(key,JSON.stringify(left));
+const isOut=r=>!full&&(left.types.includes(r.type)||left.cats.includes(r.category)||left.shops.includes(r.shop)||left.ids.includes(r.id));
+const why=r=>left.ids.includes(r.id)?"entry":left.cats.includes(r.category)?"cat":left.shops.includes(r.shop)?"shop":left.types.includes(r.type)?"type":"";
+function render(){
+  const inc=rows.filter(r=>!isOut(r)), out=rows.filter(isOut), sum=a=>a.reduce((s,r)=>s+r.amount,0);
+  inAmt.textContent=yen(sum(inc)); inCnt.textContent=inc.length+" entries"+(full?" · everything":"");
+  outAmt.textContent=yen(sum(out)); outCnt.textContent=out.length+" entries";
+  fullBtn.textContent=full?"Back to patterns":"Show full total";
+  // pills: what is left out, each with amount and count
+  const P=[]; const grp=(label,f,rm)=>{const a=rows.filter(f);if(a.length)P.push(`<span class="pill">${label} · <b>${yen(sum(a))}</b> · ${a.length}<span class="x" onclick="${rm}">✕</span></span>`);};
+  left.types.forEach(t=>grp(t==="fixed"?"Fixed entries":"Outliers",r=>r.type===t&&why(r)==="type",`rm('types','${t}')`));
+  left.cats.forEach(c=>grp(c,r=>r.category===c&&why(r)==="cat",`rm('cats','${c}')`));
+  left.shops.forEach(s=>grp(s,r=>r.shop===s&&why(r)==="shop",`rm('shops','${s}')`));
+  left.ids.forEach(i=>{const r=rows.find(x=>x.id===i);grp(r.shop+" · "+r.date.slice(5).replace("-","/"),x=>x.id===i,`rm('ids',${i})`);});
+  pills.innerHTML=full?'<span class="small">Showing everything. Nothing is left out right now.</span>':(P.join("")||'<span class="small">Nothing left out.</span>');
+  // comparison by month (or week)
+  const per=cmpSeg.querySelector(".on").dataset.v;
+  const bucket=r=>per==="month"?r.date.slice(0,7):weekOf(r.date);
+  const keys=[...new Set(rows.map(bucket))].sort(); const by={}; keys.forEach(k=>by[k]={g:0,t:0,o:0});
+  inc.forEach(r=>by[bucket(r)][GROUP(r.category)]+=r.amount);
+  cmpChart.innerHTML=bars(keys.map(k=>({label:per==="month"?["Oct","Nov","Dec"][+k.slice(5)-10]:k.slice(5).replace("-","/"),v:by[k],trip:per==="week"&&k===weekOf("2026-11-14")})),per==="week");
+  // weekday/weekend
+  const days={}; inc.forEach(r=>days[r.date]=(days[r.date]||0)+r.amount);
+  const all=[]; for(let d=new Date(2026,9,1);d<=new Date(2026,11,31);d.setDate(d.getDate()+1)){const y=d.toISOString().slice(0,10);all.push({y:d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"),dow:d.getDay()});}
+  const avg=f=>{const a=all.filter(f);return a.reduce((s,d)=>s+(days[d.y]||0),0)/a.length;};
+  wdAvg.textContent=yen(avg(d=>!trip.has(d.y)&&d.dow>0&&d.dow<6)); weAvg.textContent=yen(avg(d=>!trip.has(d.y)&&(d.dow===0||d.dow===6))); tripAvg.textContent=yen(avg(d=>trip.has(d.y)));
+  const names=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"],idx=[1,2,3,4,5,6,0];
+  dowChart.innerHTML=dow(idx.map((k,i)=>({label:names[i],v:avg(d=>!trip.has(d.y)&&d.dow===k),we:k===0||k===6})));
+  // categories
+  const cats={}; inc.forEach(r=>(cats[r.category]=cats[r.category]||{a:0,n:0},cats[r.category].a+=r.amount,cats[r.category].n++));
+  const cl=Object.entries(cats).sort((a,b)=>b[1].a-a[1].a), max=cl[0]?cl[0][1].a:1;
+  const col={g:"var(--grocery)",t:"var(--travel)",o:"var(--other)"};
+  catList.innerHTML=cl.map(([c,v])=>`<div class="item"><div class="grow"><div class="row"><span class="grow">${c}</span><span class="amt">${yen(v.a)}</span></div><div class="bar" style="margin-top:5px"><i style="width:${v.a/max*100}%;background:${col[GROUP(c)]}"></i></div><div class="small">${v.n} entries · ${Math.round(v.a/sum(inc)*100)}%</div></div></div>`).join("");
+  // shops
+  const shops={}; inc.forEach(r=>(shops[r.shop]=shops[r.shop]||{a:0,n:0,c:r.category},shops[r.shop].a+=r.amount,shops[r.shop].n++));
+  shopList.innerHTML=Object.entries(shops).sort((a,b)=>b[1].n-a[1].n).slice(0,6).map(([s,v])=>`<div class="item"><div class="grow"><div>${s}</div><div class="small">${v.c} · ${(v.n/3).toFixed(1)} visits a month · usually ${yen(v.a/v.n)}</div></div><span class="amt">${yen(v.a)}</span></div>`).join("");
+  // supermarket weekly trend
+  const wk={}; rows.filter(r=>r.category==="Supermarket"&&!isOut(r)).forEach(r=>wk[weekOf(r.date)]=(wk[weekOf(r.date)]||0)+r.amount);
+  trendChart.innerHTML=line(Object.keys(wk).sort().map(k=>({label:k.slice(5).replace("-","/"),v:wk[k]})));
+  // calendar
+  let h=names.map(n=>`<div class="h">${n[0]}</div>`).join(""); const first=new Date(2026,10,1).getDay(); for(let i=0;i<(first+6)%7;i++)h+='<div class="none"></div>';
+  for(let d=1;d<=30;d++){const y="2026-11-"+String(d).padStart(2,"0"),dw=new Date(2026,10,d).getDay();h+=`<div class="${trip.has(y)?"trip":(dw===0||dw===6)?"we":""}">${d}</div>`;}
+  cal.innerHTML=h;
+  // sheet
+  const chk=(list,val,label,meta)=>`<label class="check"><input type="checkbox" ${left[list].includes(val)?"checked":""} onchange="tog('${list}',${typeof val==="number"?val:`'${val}'`},this.checked)"><span class="grow">${label}</span><span class="small">${meta}</span></label>`;
+  const cnt=f=>{const a=rows.filter(f);return yen(sum(a))+" · "+a.length;};
+  sType.innerHTML=chk("types","fixed","Fixed (rent, bills)",cnt(r=>r.type==="fixed"))+chk("types","outlier","Outliers",cnt(r=>r.type==="outlier"));
+  sCat.innerHTML=[...new Set(rows.map(r=>r.category))].sort().map(c=>chk("cats",c,c,cnt(r=>r.category===c))).join("");
+  sShop.innerHTML=Object.keys(shops).concat(["Sakura Heights","Tokyo Gas","Bic Camera"]).filter((v,i,a)=>a.indexOf(v)===i).sort().map(s=>chk("shops",s,s,cnt(r=>r.shop===s))).join("");
+  sOne.innerHTML=rows.slice().sort((a,b)=>b.amount-a.amount).slice(0,5).map(r=>chk("ids",r.id,r.shop+" · "+r.date,yen(r.amount))).join("")+'<p class="note">Or long-press any entry in History and choose “Leave out of patterns”.</p>';
+}
+function weekOf(ymd){const d=new Date(ymd+"T00:00:00");d.setDate(d.getDate()-((d.getDay()+6)%7));return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+function bars(data,thin){const W=330,H=150,m=Math.max(...data.map(d=>d.v.g+d.v.t+d.v.o),1),bw=(W-20)/data.length;
+  return `<svg viewBox="0 0 ${W} ${H+18}" width="100%">`+data.map((d,i)=>{let y=H,x=10+i*bw+bw*.15,w=bw*.7,s="";[["g","var(--grocery)"],["t","var(--travel)"],["o","var(--other)"]].forEach(([k,c])=>{const h=d.v[k]/m*(H-14);y-=h;s+=`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${c}"/>`;});
+  return s+(d.trip?`<text x="${x+w/2}" y="${y-3}" text-anchor="middle" style="fill:var(--trip);font-size:9px">trip</text>`:"")+(!thin||i%2===0?`<text x="${x+w/2}" y="${H+13}" text-anchor="middle">${d.label}</text>`:"");}).join("")+"</svg>";}
+function dow(data){const W=330,H=110,m=Math.max(...data.map(d=>d.v),1),bw=(W-20)/7;
+  return `<svg viewBox="0 0 ${W} ${H+18}" width="100%">`+data.map((d,i)=>{const h=d.v/m*(H-16),x=10+i*bw+bw*.18,w=bw*.64;return `<rect x="${x}" y="${H-h}" width="${w}" height="${h}" rx="3" fill="${d.we?"#60a5fa":"rgba(255,255,255,.25)"}"/><text x="${x+w/2}" y="${H-h-3}" text-anchor="middle">${Math.round(d.v/100)/10}k</text><text x="${x+w/2}" y="${H+13}" text-anchor="middle">${d.label}</text>`;}).join("")+"</svg>";}
+function line(data){const W=330,H=110,m=Math.max(...data.map(d=>d.v),1),st=(W-30)/(data.length-1);const pts=data.map((d,i)=>[15+i*st,H-8-d.v/m*(H-24)]);
+  return `<svg viewBox="0 0 ${W} ${H+18}" width="100%"><polyline fill="none" stroke="var(--grocery)" stroke-width="2.5" points="${pts.map(p=>p.join(",")).join(" ")}"/>`+pts.map((p,i)=>`<circle cx="${p[0]}" cy="${p[1]}" r="2.5" fill="var(--grocery)"/>`+(i%3===0?`<text x="${p[0]}" y="${H+13}" text-anchor="middle">${data[i].label}</text>`:"")).join("")+"</svg>";}
+function rm(list,v){left[list]=left[list].filter(x=>x!==v);save();render();}
+function tog(list,v,on){left[list]=on?[...new Set([...left[list],v])]:left[list].filter(x=>x!==v);save();render();}
+function toggleFull(){full=!full;render();}
+function openSheet(){sheet.classList.add("on");} function closeSheet(){sheet.classList.remove("on");}
+cmpSeg.onclick=e=>{if(e.target.dataset.v){cmpSeg.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b===e.target));render();}};
+render();
+</script></body></html>
