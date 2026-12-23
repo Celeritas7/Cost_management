@@ -548,6 +548,130 @@ function applyGraphFilters(rows, f) {
   });
 }
 
+// ── SPENDING PATTERNS (step 3) · views only: nothing here changes an expense ──
+// What you leave out of patterns, and your trips, are remembered on this device (like the graph filters).
+const PATTERN_LEAVE_KEY = "cost_management_pattern_leave_out";
+const PATTERN_TRIPS_KEY = "cost_management_trips";
+const PATTERN_SPAN_KEY = "cost_management_pattern_span";
+const PATTERN_TAB_KEY = "cost_management_overview_tab";
+const DEFAULT_PATTERN_LEAVE = { types: ["fixed"], cats: [], shops: [], ids: [] };
+const patStrList = (v) => (Array.isArray(v) ? [...new Set(v.map(String).filter(Boolean))] : []);
+function getPatternLeaveOut() {
+  try {
+    const s = localStorage.getItem(PATTERN_LEAVE_KEY);
+    if (s) { const p = JSON.parse(s) || {}; return { types: patStrList(p.types), cats: patStrList(p.cats), shops: patStrList(p.shops), ids: patStrList(p.ids) }; }
+  } catch (e) {}
+  return { types: [...DEFAULT_PATTERN_LEAVE.types], cats: [], shops: [], ids: [] };
+}
+function setPatternLeaveOut(v) { try { localStorage.setItem(PATTERN_LEAVE_KEY, JSON.stringify(v)); } catch (e) {} }
+const PAT_YMD = /^\d{4}-\d{2}-\d{2}$/;
+function cleanTrip(t) {
+  if (!t || !PAT_YMD.test(t.from || "") || !PAT_YMD.test(t.to || "")) return null;
+  const [from, to] = t.from <= t.to ? [t.from, t.to] : [t.to, t.from];
+  return { id: String(t.id || "t" + from + to), name: String(t.name || "").trim().slice(0, 40) || "Trip", from, to };
+}
+function getTrips() {
+  try { const p = JSON.parse(localStorage.getItem(PATTERN_TRIPS_KEY) || "[]"); return Array.isArray(p) ? p.map(cleanTrip).filter(Boolean).sort((a, b) => b.from.localeCompare(a.from)) : []; } catch (e) { return []; }
+}
+function setTrips(list) { try { localStorage.setItem(PATTERN_TRIPS_KEY, JSON.stringify((list || []).map(cleanTrip).filter(Boolean))); } catch (e) {} }
+function getPatternSpan() { try { const s = localStorage.getItem(PATTERN_SPAN_KEY); return ["3", "6", "12", "all"].includes(s) ? s : "3"; } catch (e) { return "3"; } }
+function setPatternSpan(s) { try { localStorage.setItem(PATTERN_SPAN_KEY, s); } catch (e) {} }
+function getOverviewTab() { try { return localStorage.getItem(PATTERN_TAB_KEY) === "patterns" ? "patterns" : "totals"; } catch (e) { return "totals"; } }
+function setOverviewTab(t) { try { localStorage.setItem(PATTERN_TAB_KEY, t); } catch (e) {} }
+// One entry, even when it has a return journey (both legs share the entry).
+const patEntryId = (r) => String(r && r._record ? r._record.id : r && r.id);
+const patYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const patDate = (ymd) => { const [y, m, d] = ymd.split("-").map(Number); return new Date(y, m - 1, d); };
+const patWeekOf = (ymd) => { const d = patDate(ymd); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return patYmd(d); };
+// First day the patterns look at: the start of the month N-1 months ago, or the first entry.
+function patternStart(rows, span, today) {
+  if (span === "all") return rows.reduce((m, r) => (r.date && r.date < m ? r.date : m), today);
+  const t = patDate(today); return patYmd(new Date(t.getFullYear(), t.getMonth() - (Number(span) - 1), 1));
+}
+// Why an entry is left out: a single entry first, then category, shop, kind. "" = counted.
+function patternWhy(r, leave) {
+  if (leave.ids.includes(patEntryId(r))) return "ids";
+  if (leave.cats.includes(r.category)) return "cats";
+  if (leave.shops.includes(r.shop)) return "shops";
+  if (leave.types.includes(r.expense_type || "normal")) return "types";
+  return "";
+}
+// Counted vs left out, with amount and count for each thing left out.
+function patternSplit(rows, leave, full = false) {
+  const counted = [], left = [], groups = new Map();
+  rows.forEach((r) => {
+    const why = full ? "" : patternWhy(r, leave);
+    if (!why) { counted.push(r); return; }
+    left.push(r);
+    const value = why === "ids" ? patEntryId(r) : why === "cats" ? r.category : why === "shops" ? r.shop : (r.expense_type || "normal");
+    const k = why + "\u0000" + value, g = groups.get(k) || { kind: why, value, amount: 0, count: 0, sample: r };
+    g.amount += Number(r.amount) || 0; g.count += 1; groups.set(k, g);
+  });
+  const sum = (a) => a.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  // Every saved choice gets a chip, even one with nothing in this period.
+  const chips = [];
+  ["types", "cats", "shops", "ids"].forEach((kind) => leave[kind].forEach((value) => {
+    const g = groups.get(kind + "\u0000" + value);
+    chips.push(g || { kind, value, amount: 0, count: 0, sample: null });
+  }));
+  return { counted, left, countedAmount: sum(counted), leftAmount: sum(left), chips };
+}
+// Groceries / travel / everything else, from the category (and tags for travel).
+function patternGroup(r) {
+  const c = String(r.category || ""), tags = String(r.tags || "");
+  if (/supermarket|convenience|grocer|asian shop|konbini/i.test(c)) return "g";
+  if (/transport|travel|train|rail|bus|taxi|fare|cycl|bike|flight/i.test(c) || /(^|,)\s*(transport|travel)\s*(,|$)/i.test(tags) || r._leg) return "t";
+  return "o";
+}
+// Counted spending per month or week, split into the three groups. Months with nothing still show.
+function patternBuckets(rows, per, from, to) {
+  const keyOf = (ymd) => (per === "week" ? patWeekOf(ymd) : ymd.slice(0, 7));
+  const keys = [];
+  for (let d = patDate(per === "week" ? patWeekOf(from) : from.slice(0, 8) + "01"); patYmd(d) <= to; per === "week" ? d.setDate(d.getDate() + 7) : d.setMonth(d.getMonth() + 1)) keys.push(keyOf(patYmd(d)));
+  const by = {}; keys.forEach((k) => (by[k] = { key: k, g: 0, t: 0, o: 0 }));
+  rows.forEach((r) => { const b = by[keyOf(r.date)]; if (b) b[patternGroup(r)] += Number(r.amount) || 0; });
+  return keys.map((k) => by[k]);
+}
+const inTrip = (ymd, trips) => trips.some((t) => ymd >= t.from && ymd <= t.to);
+// Average spent per day: weekdays, weekends and trip days apart; and each day of the week (trip days not mixed in).
+function patternDays(rows, from, to, trips) {
+  const spent = {}; rows.forEach((r) => (spent[r.date] = (spent[r.date] || 0) + (Number(r.amount) || 0)));
+  const acc = { weekday: [0, 0], weekend: [0, 0], trip: [0, 0] }, dow = [0, 1, 2, 3, 4, 5, 6].map(() => [0, 0]);
+  for (let d = patDate(from); patYmd(d) <= to; d.setDate(d.getDate() + 1)) {
+    const y = patYmd(d), v = spent[y] || 0, w = d.getDay();
+    const k = inTrip(y, trips) ? "trip" : w === 0 || w === 6 ? "weekend" : "weekday";
+    acc[k][0] += v; acc[k][1] += 1;
+    if (k !== "trip") { dow[w][0] += v; dow[w][1] += 1; }
+  }
+  const avg = ([s, n]) => (n ? Math.round(s / n) : 0);
+  return { weekday: avg(acc.weekday), weekend: avg(acc.weekend), trip: avg(acc.trip), tripDays: acc.trip[1],
+    byDow: [1, 2, 3, 4, 5, 6, 0].map((w) => ({ dow: w, avg: avg(dow[w]) })) };
+}
+const patMedian = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2); };
+// Where you shop: visits (days you spent there), visits a month, what a visit usually costs, total, and month by month.
+function patternShops(rows, from, to) {
+  const months = []; for (let d = patDate(from.slice(0, 8) + "01"); patYmd(d) <= to; d.setMonth(d.getMonth() + 1)) months.push(patYmd(d).slice(0, 7));
+  const map = new Map();
+  rows.forEach((r) => {
+    if (!r.shop) return;
+    const s = map.get(r.shop) || { shop: r.shop, category: r.category, amount: 0, days: new Map(), byMonth: {} };
+    const v = Number(r.amount) || 0; s.amount += v; s.days.set(r.date, (s.days.get(r.date) || 0) + v);
+    s.byMonth[r.date.slice(0, 7)] = (s.byMonth[r.date.slice(0, 7)] || 0) + v; map.set(r.shop, s);
+  });
+  const n = Math.max(months.length, 1), lastDay = new Date(Number(to.slice(0, 4)), Number(to.slice(5, 7)), 0).getDate();
+  return [...map.values()].map((s) => {
+    const series = months.map((m) => ({ month: m, amount: Math.round(s.byMonth[m] || 0) }));
+    // The month still going on counts at its pace so far, so a half-done month doesn't look like "less".
+    const pace = series.map((x, i) => (i === series.length - 1 && x.month === to.slice(0, 7) ? x.amount * (lastDay / Math.max(1, Number(to.slice(8, 10)))) : x.amount));
+    const half = Math.floor(pace.length / 2), early = pace.slice(0, half), late = pace.slice(pace.length - half);
+    const avgOf = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+    const e = avgOf(early), l = avgOf(late);
+    const trend = half < 1 || (!e && !l) ? "same" : !e ? "up" : l > e * 1.15 ? "up" : l < e * 0.85 ? "down" : "same";
+    return { shop: s.shop, category: s.category, amount: Math.round(s.amount), visits: s.days.size,
+      perMonth: Math.round((s.days.size / n) * 10) / 10, usual: patMedian([...s.days.values()]), series, trend };
+  }).sort((a, b) => b.visits - a.visits || b.amount - a.amount);
+}
+
 // ── GRAPH COVERAGE (v101) · says what the Overview is leaving out, so no expense is hidden silently ──
 // The year filter is seeded to the newest year, and the trend chart looks back 12 months by default.
 // Both used to hide most of the record with no sign on screen.
@@ -1646,7 +1770,7 @@ function App({ session, onSignOut, reminderScope }) {
               <FrequentTransactionsPanel key={"quick:" + session.user.id + ":" + currency} compact allExpenses={RAW} userId={session.user.id} />
             </>
           ) : view === "overview" ? (
-            <OverviewView {...{filtered,totalSpend,monthlyAvg,dailyAvg,monthlyData,catData,topShops}} allExpenses={RAW} scope={overviewHidden} onShowAll={showAllOverview} />
+            <OverviewTabs {...{filtered,totalSpend,monthlyAvg,dailyAvg,monthlyData,catData,topShops}} allExpenses={RAW} scope={overviewHidden} onShowAll={showAllOverview} />
           ) : view === "calendar" ? (
             <CalendarView allExpenses={RAW} shopFilter={shopFilter} setShopFilter={setShopFilter} catFilter={catFilter} setCatFilter={setCatFilter} categories={categories} />
           ) : view === "meals" ? (
@@ -8224,6 +8348,295 @@ function SvgDonut({ data, getColor, height = 140 }) {
         <text x={c} y={c + 4} textAnchor="middle" fontSize="13" fontWeight="700" fill="#fff" fontFamily="inherit">{`${CUR.symbol}${Math.round(total / 1000)}k`}</text>
       </svg>
     </div>
+  );
+}
+// ═══════════════════════════════════════════
+//  SPENDING PATTERNS (step 3) · a view only; your entries are never changed
+// ═══════════════════════════════════════════
+const patN = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const PAT_COL = { g: "#10b981", t: "#38bdf8", o: "#a78bfa", trip: "#f472b6" };
+const PAT_GROUP_LABEL = { g: "Groceries (supermarket, convenience)", t: "Travel & transport", o: "Everything else" };
+const patMonthLabel = (ym) => MONTHS_SHORT[Number(ym.slice(5, 7))] + (ym.slice(5, 7) === "01" ? " " + ym.slice(2, 4) : "");
+const patDayLabel = (ymd) => `${Number(ymd.slice(8, 10))} ${MONTHS_SHORT[Number(ymd.slice(5, 7))]}`;
+const patTripLabel = (t) => t.from === t.to ? patDayLabel(t.from) : t.from.slice(0, 7) === t.to.slice(0, 7) ? `${Number(t.from.slice(8, 10))}–${patDayLabel(t.to)}` : `${patDayLabel(t.from)} – ${patDayLabel(t.to)}`;
+function PatStack({ data, label, height = 140 }) {
+  const W = 330, H = height, m = Math.max(1, ...data.map((d) => d.g + d.t + d.o)), bw = (W - 10) / Math.max(data.length, 1), every = Math.ceil(data.length / 8);
+  return (
+    <svg viewBox={`0 0 ${W} ${H + 16}`} width="100%" style={{ display: "block" }} role="img" aria-label="Spending per period">
+      {data.map((d, i) => {
+        let y = H; const x = 5 + i * bw + bw * 0.15, w = bw * 0.7;
+        return <g key={d.key}>
+          {["g", "t", "o"].map((k) => { const h = (d[k] / m) * (H - 8); y -= h; return h > 0 ? <rect key={k} x={x} y={y} width={w} height={h} fill={PAT_COL[k]} rx="2"><title>{label(d)} · {PAT_GROUP_LABEL[k]}: {fmt(Math.round(d[k]))}</title></rect> : null; })}
+          {d.trip && <rect x={x} y={H + 1} width={w} height={3} fill={PAT_COL.trip} />}
+          {i % every === 0 && <text x={x + w / 2} y={H + 14} textAnchor="middle" fontSize="10" fill="#888">{label(d)}</text>}
+        </g>;
+      })}
+    </svg>
+  );
+}
+function PatBars({ data, height = 90, color = "#60a5fa", hi }) {
+  const W = 330, H = height, m = Math.max(1, ...data.map((d) => d.v)), bw = (W - 10) / Math.max(data.length, 1), every = Math.ceil(data.length / 8);
+  return (
+    <svg viewBox={`0 0 ${W} ${H + 16}`} width="100%" style={{ display: "block" }} role="img" aria-label="Spending chart">
+      {data.map((d, i) => { const h = (d.v / m) * (H - 14), x = 5 + i * bw + bw * 0.18, w = bw * 0.64; return <g key={i}>
+        <rect x={x} y={H - h} width={w} height={Math.max(h, d.v ? 1 : 0)} fill={hi && hi(d) ? "#f59e0b" : color} rx="2"><title>{d.label}: {fmt(Math.round(d.v))}</title></rect>
+        {i % every === 0 && <text x={x + w / 2} y={H + 14} textAnchor="middle" fontSize="10" fill="#888">{d.label}</text>}
+      </g>; })}
+    </svg>
+  );
+}
+function PatternsView({ allExpenses }) {
+  const { theme, getCatColor } = useTheme();
+  const today = ymdToday();
+  const [span, setSpanRaw] = useState(getPatternSpan);
+  const setSpan = (s) => { setSpanRaw(s); setPatternSpan(s); };
+  const [leave, setLeaveRaw] = useState(getPatternLeaveOut);
+  const setLeave = (fn) => setLeaveRaw((cur) => { const next = typeof fn === "function" ? fn(cur) : fn; setPatternLeaveOut(next); return next; });
+  const [trips, setTripsRaw] = useState(getTrips);
+  const saveTrips = (list) => { setTrips(list); setTripsRaw(getTrips()); };
+  const [full, setFull] = useState(false);
+  const [per, setPer] = useState("month");
+  const [sheet, setSheet] = useState(false);
+  const [find, setFind] = useState("");
+  const [openShop, setOpenShop] = useState(null);
+  const [openCat, setOpenCat] = useState(null);
+  const [allShops, setAllShops] = useState(false);
+  const [tripForm, setTripForm] = useState(null);
+
+  const from = useMemo(() => patternStart(allExpenses, span, today), [allExpenses, span, today]);
+  const rows = useMemo(() => allExpenses.filter((r) => r.date && r.date >= from && r.date <= today), [allExpenses, from, today]);
+  const split = useMemo(() => patternSplit(rows, leave, full), [rows, leave, full]);
+  const counted = split.counted;
+  const tripWeeks = useMemo(() => new Set(trips.flatMap((t) => { const out = []; for (let d = patDate(t.from); patYmd(d) <= t.to; d.setDate(d.getDate() + 1)) out.push(patWeekOf(patYmd(d))); return out; })), [trips]);
+  const buckets = useMemo(() => patternBuckets(counted, per, from, today).map((b) => ({ ...b, trip: per === "week" && tripWeeks.has(b.key) })), [counted, per, from, today, tripWeeks]);
+  const days = useMemo(() => patternDays(counted, from, today, trips), [counted, from, today, trips]);
+  const shopsList = useMemo(() => patternShops(counted, from, today), [counted, from, today]);
+  const cats = useMemo(() => {
+    const m = {}; counted.forEach((r) => { const c = m[r.category] || (m[r.category] = { name: r.category, amount: 0, count: 0 }); c.amount += Number(r.amount) || 0; c.count += 1; });
+    return Object.values(m).sort((a, b) => b.amount - a.amount);
+  }, [counted]);
+  const grocWeeks = useMemo(() => patternBuckets(counted.filter((r) => patternGroup(r) === "g"), "week", from, today).map((b) => ({ label: patDayLabel(b.key), v: b.g, key: b.key })), [counted, from, today]);
+  const tripCost = (t) => rows.filter((r) => r.date >= t.from && r.date <= t.to && !patternWhy(r, leave)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const tripDays = (t) => Math.round((patDate(t.to) - patDate(t.from)) / 86400000) + 1;
+
+  const toggle = (kind, value) => { vibrate(10); setLeave((l) => ({ ...l, [kind]: l[kind].includes(value) ? l[kind].filter((x) => x !== value) : [...l[kind], value] })); };
+  const chipLabel = (c) => c.kind === "types" ? (c.value === "fixed" ? "Fixed entries" : c.value === "outlier" ? "Outliers" : (EXPENSE_TYPES[c.value]?.label || c.value))
+    : c.kind === "ids" ? (c.sample ? `${c.sample.shop || c.sample.category} · ${patDayLabel(c.sample.date)}` : "One entry (not in this period)") : c.value;
+  const sumOf = (f) => { const a = rows.filter(f); return { amount: a.reduce((s, r) => s + (Number(r.amount) || 0), 0), count: a.length }; };
+  const spanName = span === "all" ? "All time" : span === "3" ? "Last 3 months" : `Last ${span} months`;
+
+  const card = { background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 14, padding: 14, marginBottom: 12 };
+  const h2 = { fontSize: 14.5, fontWeight: 700, color: "#fff", margin: "0 0 2px" };
+  const sub = { fontSize: 11.5, color: theme.textMuted, margin: "0 0 10px" };
+  const btn = (primary) => ({ border: primary ? "none" : `1px solid ${theme.cardBorder}`, background: primary ? theme.primary : theme.inputBg, color: "#fff", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 650, cursor: "pointer", minHeight: 40, fontFamily: "inherit" });
+  const seg = (on) => ({ border: "none", background: on ? theme.primaryGlow : "transparent", color: on ? "#fff" : theme.textMuted, fontSize: 11.5, fontWeight: 700, padding: "6px 10px", borderRadius: 7, cursor: "pointer", fontFamily: "inherit" });
+  const segBox = { display: "inline-flex", gap: 3, background: theme.inputBg, borderRadius: 9, padding: 3, flexWrap: "wrap" };
+  const pill = { display: "inline-flex", alignItems: "center", gap: 6, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, borderRadius: 999, padding: "5px 6px 5px 10px", fontSize: 12, margin: "0 6px 6px 0", color: theme.text };
+  const row = { display: "flex", alignItems: "center", gap: 10, padding: "9px 0", borderTop: `1px solid ${theme.cardBorder}` };
+  const input = { background: theme.inputBg, border: `1px solid ${theme.inputBorder}`, color: theme.text, borderRadius: 8, padding: "8px 10px", fontSize: 13, fontFamily: "inherit", minWidth: 0 };
+  const box = (c) => ({ background: theme.inputBg, borderRadius: 10, padding: 10, boxShadow: `inset 0 0 0 1px ${c}55` });
+  const check = (kind, value, label, meta) => (
+    <label key={kind + value} style={{ ...row, cursor: "pointer", fontSize: 13 }}>
+      <input type="checkbox" checked={leave[kind].includes(value)} onChange={() => toggle(kind, value)} style={{ width: 20, height: 20 }} />
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", color: theme.text }}>{label}</span>
+      <span style={{ fontSize: 11.5, color: theme.textMuted, whiteSpace: "nowrap" }}>{meta}</span>
+    </label>
+  );
+  const metaOf = (f) => { const s = sumOf(f); return `${fmt(Math.round(s.amount))} · ${s.count}`; };
+  const shownShops = allShops ? shopsList : shopsList.slice(0, 8);
+  const findLc = find.trim().toLowerCase();
+  const entryChoices = useMemo(() => {
+    const seen = new Set(), list = [];
+    [...rows].sort((a, b) => b.amount - a.amount).forEach((r) => {
+      const id = patEntryId(r); if (seen.has(id)) return;
+      if (findLc && !(`${r.shop} ${r.category} ${r.date} ${r.amount} ${r.notes || ""}`.toLowerCase().includes(findLc))) return;
+      seen.add(id); list.push(r);
+    });
+    return list.slice(0, findLc ? 30 : 8);
+  }, [rows, findLc]);
+
+  return (
+    <div>
+      <div style={card}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={h2}>What these patterns count</div>
+            <div style={sub}>{spanName} · left-out spending is only hidden here, your entries stay as they are</div>
+          </div>
+          <div style={segBox}>{[["3", "3 months"], ["6", "6"], ["12", "12"], ["all", "All"]].map(([k, l]) => <button key={k} style={seg(span === k)} onClick={() => setSpan(k)}>{l}</button>)}</div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+          <div style={box(theme.success)} data-pat="counted">
+            <div style={{ fontSize: 11, color: theme.textMuted }}>Counted</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: "#fff" }}>{fmt(Math.round(split.countedAmount))}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(split.counted.length, "entry", "entries")}{full ? " · everything" : ""}</div>
+          </div>
+          <div style={box(theme.warning)} data-pat="left-out">
+            <div style={{ fontSize: 11, color: theme.textMuted }}>Left out</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: theme.warning }}>{fmt(Math.round(split.leftAmount))}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(split.left.length, "entry", "entries")}</div>
+          </div>
+        </div>
+        <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, margin: "12px 0 6px" }}>Left out of patterns</div>
+        <div>
+          {full ? <span style={{ fontSize: 12, color: theme.textMuted }}>Showing everything. Nothing is left out right now.</span>
+            : split.chips.length ? split.chips.map((c) => (
+              <span key={c.kind + c.value} style={pill}>
+                <span>{chipLabel(c)} · <b style={{ color: "#fff" }}>{fmt(Math.round(c.amount))}</b> · {c.count}</span>
+                <button aria-label={"Count " + chipLabel(c) + " again"} onClick={() => toggle(c.kind, c.value)} style={{ background: "none", border: "none", color: theme.textMuted, fontWeight: 700, cursor: "pointer", fontSize: 14, padding: "0 6px", minHeight: 28 }}>✕</button>
+              </span>
+            )) : <span style={{ fontSize: 12, color: theme.textMuted }}>Nothing left out.</span>}
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+          <button style={btn(false)} onClick={() => { setFind(""); setSheet(true); }}>Change what's left out</button>
+          <button style={btn(true)} onClick={() => setFull((f) => !f)}>{full ? "Back to patterns" : "Show full total"}</button>
+        </div>
+        <div style={{ fontSize: 11, color: theme.textDim, marginTop: 8 }}>Remembered on this phone. Weekend peaks are never left out automatically.</div>
+      </div>
+
+      <div style={card}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
+          <div><div style={h2}>Groceries, travel and everything else</div><div style={sub}>Per {per}, from counted spending</div></div>
+          <div style={{ ...segBox, flexWrap: "nowrap", flexShrink: 0 }}><button style={seg(per === "month")} onClick={() => setPer("month")}>Month</button><button style={seg(per === "week")} onClick={() => setPer("week")}>Week</button></div>
+        </div>
+        <PatStack data={buckets} label={(d) => per === "month" ? patMonthLabel(d.key) : patDayLabel(d.key)} />
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 11.5, color: theme.textMuted, marginTop: 6 }}>
+          {["g", "t", "o"].map((k) => <span key={k}><span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, background: PAT_COL[k], marginRight: 5 }} />{PAT_GROUP_LABEL[k]}</span>)}
+          {per === "week" && trips.length > 0 && <span><span style={{ display: "inline-block", width: 9, height: 3, background: PAT_COL.trip, marginRight: 5, verticalAlign: "middle" }} />Trip week</span>}
+        </div>
+      </div>
+
+      <div style={card}>
+        <div style={h2}>Weekdays and weekends</div>
+        <div style={sub}>Average spent per day{trips.length ? " · trip days shown apart" : ""}</div>
+        <div style={{ display: "grid", gridTemplateColumns: trips.length ? "1fr 1fr 1fr" : "1fr 1fr", gap: 8, marginBottom: 8 }}>
+          <div style={box(theme.cardBorder)}><div style={{ fontSize: 11, color: theme.textMuted }}>Weekday</div><div style={{ fontSize: 17, fontWeight: 800, color: "#fff" }}>{fmt(days.weekday)}</div></div>
+          <div style={box(theme.cardBorder)}><div style={{ fontSize: 11, color: theme.textMuted }}>Weekend</div><div style={{ fontSize: 17, fontWeight: 800, color: "#fff" }}>{fmt(days.weekend)}</div></div>
+          {trips.length > 0 && <div style={box(PAT_COL.trip)}><div style={{ fontSize: 11, color: theme.textMuted }}>Trip day</div><div style={{ fontSize: 17, fontWeight: 800, color: PAT_COL.trip }}>{days.tripDays ? fmt(days.trip) : "—"}</div></div>}
+        </div>
+        <PatBars data={days.byDow.map((d) => ({ label: DOW_SHORT[d.dow], v: d.avg, we: d.dow === 0 || d.dow === 6 }))} hi={(d) => d.we} />
+      </div>
+
+      <div style={card}>
+        <div style={h2}>Everyday spending by category</div>
+        <div style={sub}>Counted spending · tap a category to see its shops</div>
+        {cats.length === 0 && <div style={{ fontSize: 12, color: theme.textMuted }}>Nothing counted in this period.</div>}
+        {cats.map((c, i) => {
+          const open = openCat === c.name, cs = open ? shopsList.filter((s) => counted.some((r) => r.shop === s.shop && r.category === c.name)) : [];
+          return <div key={c.name} style={i ? { borderTop: `1px solid ${theme.cardBorder}` } : null}>
+            <button onClick={() => setOpenCat(open ? null : c.name)} style={{ width: "100%", background: "none", border: "none", color: theme.text, padding: "9px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}><span>{c.name}</span><b style={{ color: "#fff" }}>{fmt(Math.round(c.amount))}</b></div>
+              <div style={{ height: 8, borderRadius: 5, background: theme.inputBg, overflow: "hidden", margin: "5px 0 3px" }}><i style={{ display: "block", height: "100%", width: `${Math.round((c.amount / cats[0].amount) * 100)}%`, background: getCatColor(c.name) }} /></div>
+              <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(c.count, "entry", "entries")} · {split.countedAmount ? Math.round((c.amount / split.countedAmount) * 100) : 0}%</div>
+            </button>
+            {open && <div style={{ padding: "0 0 8px 10px" }}>{cs.slice(0, 6).map((s) => <div key={s.shop} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: theme.textMuted, padding: "3px 0" }}><span>{s.shop}</span><span>{patN(s.visits, "visit", "visits")} · {fmt(s.amount)}</span></div>)}</div>}
+          </div>;
+        })}
+      </div>
+
+      <div style={card}>
+        <div style={h2}>Shops you go to most</div>
+        <div style={sub}>How often you go, what a visit usually costs, and how it's changing · tap a shop for month by month</div>
+        {shownShops.length === 0 && <div style={{ fontSize: 12, color: theme.textMuted }}>No shops in this period.</div>}
+        {shownShops.map((s, i) => {
+          const open = openShop === s.shop;
+          return <div key={s.shop} style={i ? { borderTop: `1px solid ${theme.cardBorder}` } : null} data-pat-shop={s.shop}>
+            <button onClick={() => setOpenShop(open ? null : s.shop)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", color: theme.text, padding: "9px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, overflowWrap: "anywhere" }}>{s.shop}</div>
+                <div style={{ fontSize: 11, color: theme.textMuted }}>{s.category} · {patN(s.perMonth, "visit", "visits")} a month · usually {fmt(s.usual)}</div>
+              </div>
+              <div style={{ textAlign: "right" }}>
+                <div style={{ fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>{fmt(s.amount)}</div>
+                <div style={{ fontSize: 11, color: s.trend === "up" ? theme.warning : s.trend === "down" ? theme.success : theme.textMuted }}>{s.trend === "up" ? "▲ more lately" : s.trend === "down" ? "▼ less lately" : "steady"}</div>
+              </div>
+            </button>
+            {open && <div style={{ paddingBottom: 10 }}>
+              <PatBars data={s.series.map((m) => ({ label: patMonthLabel(m.month), v: m.amount }))} height={70} color={PAT_COL.g} />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 4 }}>
+                <span style={{ fontSize: 11, color: theme.textMuted }}>{patN(s.visits, "visit", "visits")} in {spanName.toLowerCase()}</span>
+                <button style={{ ...btn(false), minHeight: 34, padding: "6px 10px", fontSize: 12 }} onClick={() => toggle("shops", s.shop)}>Leave this shop out</button>
+              </div>
+            </div>}
+          </div>;
+        })}
+        {shopsList.length > 8 && <button onClick={() => setAllShops((a) => !a)} style={{ background: "none", border: "none", color: "#60a5fa", padding: "6px 0", cursor: "pointer", fontSize: 12.5, fontFamily: "inherit" }}>{allShops ? "Show fewer" : `Show all ${shopsList.length} shops`}</button>}
+      </div>
+
+      <div style={card}>
+        <div style={h2}>Grocery spending, week by week</div>
+        <div style={sub}>Supermarket and convenience stores, counted spending{trips.length ? " · trip weeks in orange" : ""}</div>
+        <PatBars data={grocWeeks} color={PAT_COL.g} hi={(d) => tripWeeks.has(d.key)} />
+      </div>
+
+      <div style={card}>
+        <div style={h2}>Trips</div>
+        <div style={sub}>Days you mark as a trip are compared separately, so a trip doesn't look like a normal weekend. Saved on this phone.</div>
+        {trips.map((t) => (
+          <div key={t.id} style={{ ...row, borderTop: `1px solid ${theme.cardBorder}` }} data-pat-trip={t.name}>
+            <span style={{ width: 10, height: 10, borderRadius: 3, background: PAT_COL.trip, flexShrink: 0 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: theme.text }}>{t.name}, {patTripLabel(t)}</div>
+              <div style={{ fontSize: 11, color: theme.textMuted }}>{fmt(Math.round(tripCost(t)))} over {tripDays(t)} {tripDays(t) === 1 ? "day" : "days"}</div>
+            </div>
+            <button aria-label={"Remove trip " + t.name} onClick={() => saveTrips(trips.filter((x) => x.id !== t.id))} style={{ background: "none", border: "none", color: theme.textMuted, cursor: "pointer", fontSize: 15, minWidth: 36, minHeight: 36 }}>✕</button>
+          </div>
+        ))}
+        {tripForm ? (
+          <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+            <input style={input} placeholder="Name, e.g. Kyoto" value={tripForm.name} maxLength={40} onChange={(e) => setTripForm({ ...tripForm, name: e.target.value })} aria-label="Trip name" />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ fontSize: 11, color: theme.textMuted }}>From<input type="date" style={{ ...input, width: "100%", boxSizing: "border-box", marginTop: 3 }} value={tripForm.from} onChange={(e) => setTripForm({ ...tripForm, from: e.target.value, to: tripForm.to && tripForm.to >= e.target.value ? tripForm.to : e.target.value })} /></label>
+              <label style={{ fontSize: 11, color: theme.textMuted }}>To<input type="date" style={{ ...input, width: "100%", boxSizing: "border-box", marginTop: 3 }} value={tripForm.to} min={tripForm.from || undefined} onChange={(e) => setTripForm({ ...tripForm, to: e.target.value })} /></label>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button style={btn(true)} disabled={!tripForm.from || !tripForm.to} onClick={() => { saveTrips([...trips, { id: "t" + Date.now(), name: tripForm.name, from: tripForm.from, to: tripForm.to }]); setTripForm(null); }}>Save trip</button>
+              <button style={btn(false)} onClick={() => setTripForm(null)}>Cancel</button>
+            </div>
+          </div>
+        ) : <button style={{ ...btn(false), marginTop: 8 }} onClick={() => setTripForm({ name: "", from: today, to: today })}>+ Add a trip</button>}
+      </div>
+
+      {sheet && (
+        <Modal sheet onClose={() => setSheet(false)}>
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={h2}>Leave out of patterns</div>
+              <button style={btn(true)} onClick={() => setSheet(false)}>Done</button>
+            </div>
+            <div style={sub}>Only changes this view. Your entries are not changed. Amounts are for {spanName.toLowerCase()}.</div>
+            <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 10 }}>By kind of entry</div>
+            {check("types", "fixed", "Fixed (rent, bills)", metaOf((r) => (r.expense_type || "normal") === "fixed"))}
+            {check("types", "outlier", "Outliers", metaOf((r) => r.expense_type === "outlier"))}
+            <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>By category</div>
+            {[...new Set([...rows.map((r) => r.category), ...leave.cats])].filter(Boolean).sort().map((c) => check("cats", c, c, metaOf((r) => r.category === c)))}
+            <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>By shop</div>
+            {[...new Set([...rows.map((r) => r.shop), ...leave.shops])].filter(Boolean).sort().map((s) => check("shops", s, s, metaOf((r) => r.shop === s)))}
+            <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>Single entries</div>
+            <input style={{ ...input, width: "100%", boxSizing: "border-box", margin: "6px 0" }} placeholder="Find an entry: shop, date or amount" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find an entry" />
+            {!findLc && <div style={{ fontSize: 11, color: theme.textDim }}>Largest entries in this period</div>}
+            {entryChoices.map((r) => check("ids", patEntryId(r), `${r.shop || r.category} · ${r.date}`, fmt(Math.round(r._record ? Number(r._record.amount) : Number(r.amount)))))}
+            {findLc && entryChoices.length === 0 && <div style={{ fontSize: 12, color: theme.textMuted, padding: "6px 0" }}>No entry matches.</div>}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+// Overview: the usual totals, or spending patterns. The choice is remembered.
+function OverviewTabs(props) {
+  const { theme } = useTheme();
+  const [tab, setTabRaw] = useState(getOverviewTab);
+  const setTab = (t) => { setTabRaw(t); setOverviewTab(t); };
+  const b = (on) => ({ border: "none", borderRadius: 9, padding: "9px 4px", fontSize: 12.5, fontWeight: 700, fontFamily: "inherit", cursor: "pointer", color: on ? "#fff" : theme.textMuted, background: on ? theme.primaryGlow : "transparent" });
+  return (
+    <>
+      <div role="tablist" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 4, padding: 4, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, margin: "0 0 12px" }}>
+        <button role="tab" aria-selected={tab === "totals"} style={b(tab === "totals")} onClick={() => setTab("totals")}>Totals</button>
+        <button role="tab" aria-selected={tab === "patterns"} style={b(tab === "patterns")} onClick={() => setTab("patterns")}>Patterns</button>
+      </div>
+      {tab === "patterns" ? <PatternsView allExpenses={props.allExpenses} /> : <OverviewView {...props} />}
+    </>
   );
 }
 function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData, catData, topShops, allExpenses, scope = null, onShowAll = () => {} }) {
