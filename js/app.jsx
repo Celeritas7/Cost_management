@@ -892,6 +892,7 @@ function App({ session, onSignOut, reminderScope }) {
 
   // success feedback for the due modal: toast (survives the modal closing) + haptic
   const flashDue = (msg) => { setDueToast(msg); vibrate(10); setTimeout(() => setDueToast(null), 2500); };
+  const quietNote = (msg) => { setDueToast(msg); setTimeout(() => setDueToast((m) => (m === msg ? null : m)), 4000); };
 
   // ── Region scoping: the app shows only the active region’s shops, rules, triggers and pending ──
   const regionShops = useMemo(() => shops.filter((s) => regionOf(s) === currency), [shops, currency]);
@@ -1303,6 +1304,24 @@ function App({ session, onSignOut, reminderScope }) {
     });
   }, [branches, currency, shopKey]);
   const detectPins = useMemo(() => [...stopPins, ...branchPins], [stopPins, branchPins]);
+  const detectPinsRef = useRef(detectPins); detectPinsRef.current = detectPins;
+  // A tapped "Shopped here?" notification: find that stay and open the shop picker for it.
+  useEffect(() => {
+    if (loading) return;
+    const link = readShopPromptLink(window.location.search);
+    if (!link) return;
+    stripShopPromptLink();
+    let dead = false;
+    (async () => {
+      const r = await resolveShopPrompt(link, { signedIn: true, now: Date.now(), region: currency, stops: getStops(),
+        blocked: (pos) => !!blockedAt(pos), name: (pos) => matchPin(pos, detectPinsRef.current.filter((x) => x.shop && x.category)), lookup: hubStayLookup });
+      if (dead || !r) return;
+      if (r.status === "new") { pushStop(r.stop); setStopsOpen(true); }
+      else if (r.status === "open-existing") setStopsOpen(true);
+      else if (r.note) quietNote(r.note);
+    })();
+    return () => { dead = true; };
+  }, [loading]);
   useEffect(() => { if (!loading) syncBranches(); }, [loading]);
   const [backfillOpen, setBackfillOpen] = useState(false);
 
@@ -2302,6 +2321,71 @@ const nearestShopPin = (pos, pins) => {
   return best ? { shop: best.shop, d: Math.round(bestD / 10) * 10 } : null;
 };
 const stopMapUrl = (s) => "https://www.google.com/maps/search/?api=1&query=" + Number(s.lat).toFixed(6) + "," + Number(s.lng).toFixed(6);
+
+// ── "Shopped here? Add it to Cost" (Akatsuki R077) ──
+// Akatsuki's phone notification opens Cost with the stay in the address:
+//   ?ak=shop_prompt&device=<device>&since=<stay start, UTC with microseconds>   (both percent-encoded)
+// (hub_visit=<device>|<since> is read too.) Cost finds that stay in the hub and adds it to
+// "Stops to log", so the usual picker (branches in reach, PR #44) asks which shop it was.
+// Nothing is saved until you log it. A quiet note, and nothing else, when you're signed out,
+// the stay can't be found, it began more than 3 hours ago, it's a Never-here place, or Cost's
+// own stop prompt already asked about the same visit.
+const SHOP_PROMPT_MAX_AGE_MS = 3 * 3600000, SHOP_PROMPT_SAME_M = 100, SHOP_PROMPT_SLACK_MS = 15 * 60000;
+function readShopPromptLink(search) {
+  let p; try { p = new URLSearchParams(search || ""); } catch (e) { return null; }
+  const ours = p.get("ak") === "shop_prompt", legacy = p.has("hub_visit");
+  if (!ours && !legacy) return null;
+  let device = null, since = null;
+  if (ours) { device = p.get("device"); since = p.get("since"); }
+  else { const v = p.get("hub_visit") || "", i = v.lastIndexOf("|"); if (i > 0) { device = v.slice(0, i); since = v.slice(i + 1); } }
+  device = device && device.trim(); since = since && since.trim();
+  if (!device || !since || !Number.isFinite(Date.parse(since))) return { bad: true };
+  return { device, since };
+}
+function stripShopPromptLink() {
+  try {
+    const u = new URL(window.location.href);
+    if (u.searchParams.get("ak") === "shop_prompt") ["ak", "device", "since"].forEach((k) => u.searchParams.delete(k));
+    u.searchParams.delete("hub_visit");
+    window.history.replaceState(window.history.state, "", u.pathname + (u.searchParams.toString() ? "?" + u.searchParams.toString() : "") + u.hash);
+  } catch (e) {}
+}
+const hubStopId = (link) => "hv" + Date.parse(link.since) + ":" + String(link.device).slice(0, 60);
+// env: { signedIn, now, region, stops, blocked(pos) → bool, name(pos) → pin|null, lookup(device, since) → stay|null }
+// A stay is { since, until, last_seen_at, lat, lng, place_label, anchor_label }.
+async function resolveShopPrompt(link, env) {
+  if (!link) return null;
+  if (link.bad) return { status: "bad", note: "That link from Akatsuki couldn't be read." };
+  if (!env.signedIn) return { status: "signed-out", note: "Sign in to Cost to log that stay." };
+  const start = Date.parse(link.since);
+  if (env.now - start > SHOP_PROMPT_MAX_AGE_MS) return { status: "old", note: "That stay was more than 3 hours ago, so Cost didn't open it." };
+  let stay;
+  try { stay = await env.lookup(link.device, link.since); } catch (e) { return { status: "unreachable", note: "Couldn't reach the hub to find that stay." }; }
+  if (!stay || !captureCoordinates(branchPos(stay))) return { status: "not-found", note: "Cost couldn't find that stay." };
+  const pos = { lat: Number(stay.lat), lng: Number(stay.lng) };
+  if (env.blocked(pos)) return { status: "blocked", note: "That's a place you marked Never here, so Cost won't ask." };
+  const id = hubStopId(link);
+  const end = Date.parse(stay.until || stay.last_seen_at || "") || null;
+  // Don't ask twice: Cost's own stop prompt for the same visit (same place, overlapping time).
+  const same = (env.stops || []).find((s) => s.id === id || (captureCoordinates(branchPos(s)) && distanceMeters(branchPos(s), pos) <= SHOP_PROMPT_SAME_M
+    && s.startedAt <= (end || env.now) + SHOP_PROMPT_SLACK_MS && (s.endedAt || s.startedAt) >= start - SHOP_PROMPT_SLACK_MS));
+  if (same) return same.status === "open" ? { status: "open-existing", stop: same } : { status: "asked", note: "Cost already asked about this stay." };
+  const pin = env.name ? env.name(pos) : null;
+  return { status: "new", stop: { id, region: env.region || "JPY", lat: pos.lat, lng: pos.lng, startedAt: start, endedAt: end, status: "open",
+    shop: pin ? pin.shop : null, category: pin ? pin.category : null, place: pin ? pin.shop : null,
+    near: stay.place_label || stay.anchor_label || null, pinned: !!pin, source: "hub" } };
+}
+// The stay, read the way Cost already reads the hub: akatsuki_visits_recent by (device, since) as
+// Akatsuki's contract says, then the stay's position from akatsuki_visits (as the Meals view does).
+async function hubStayLookup(device, since) {
+  const r = await supabase.from("akatsuki_visits_recent").select("device,since,until,place_label,anchor_label").eq("device", device).eq("since", since).limit(1);
+  if (r.error) throw r.error;
+  const row = (r.data || [])[0]; if (!row) return null;
+  const v = await supabase.from("akatsuki_visits").select("lat,lng,last_seen_at,until").eq("device", device).eq("since", since).is("merged_into", null).limit(1);
+  if (v.error) throw v.error;
+  const at = (v.data || [])[0]; if (!at) return null;
+  return { ...row, lat: at.lat, lng: at.lng, last_seen_at: at.last_seen_at, until: at.until != null ? at.until : row.until };
+}
 
 function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = {}, onRemember, onLog, onDismiss, onBlock, onCheckDup, onClose }) {
   const { theme, shops, categories = [], currency, getCatIcon, getCatColor, inputStyle } = useTheme();
@@ -10579,7 +10663,7 @@ function AuthSplash() {
   );
 }
 
-function LoginScreen({ note }) {
+function LoginScreen({ note, quiet = "" }) {
   const T = { cardBg:"rgba(255,255,255,0.04)", cardBorder:"rgba(255,255,255,0.06)", inputBg:"rgba(255,255,255,0.06)", inputBorder:"rgba(255,255,255,0.12)", primary:"#2563eb", primaryGlow:"rgba(37,99,235,0.3)", accent:"#7c3aed", textMuted:"#888", textDim:"#666", danger:"#ef4444" };
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -10631,6 +10715,7 @@ function LoginScreen({ note }) {
         <h1 style={{fontSize:22,fontWeight:700,color:"#fff",margin:"2px 0 4px"}}>Cost Management</h1>
         <div style={{fontSize:12,color:T.textDim,fontWeight:600}}>Your spending, in one place</div>
       </div>
+      {quiet && <div role="status" style={{textAlign:"center",fontSize:12,color:T.textMuted,marginTop:14}}>{quiet}</div>}
       <div style={{flex:1,minHeight:28}}></div>
       <div style={{background:T.cardBg,boxShadow:`inset 0 0 0 1px ${T.cardBorder}`,borderRadius:16,padding:16,display:"flex",flexDirection:"column",gap:12}}>
         <div>
@@ -10776,9 +10861,19 @@ function AuthGate() {
   }, []);
 
   const signOut=()=>authControl.current?.signOut();
+  // A "Shopped here?" link opened while signed out: a quiet note, nothing else.
+  const [shopLinkNote,setShopLinkNote]=useState("");
+  useEffect(()=>{
+    let live=true;
+    if(ready&&!session){
+      const link=readShopPromptLink(window.location.search);
+      if(link){stripShopPromptLink();resolveShopPrompt(link,{signedIn:false}).then((r)=>{if(live&&r&&r.note)setShopLinkNote(r.note);});}
+    }
+    return ()=>{live=false;};
+  },[ready,session]);
 
   if (!ready) return <AuthSplash/>;
-  if (!session) return <LoginScreen note={authNote}/>;
+  if (!session) return <LoginScreen note={authNote} quiet={shopLinkNote}/>;
   return <App session={session} onSignOut={signOut} reminderScope={reminderScope}/>;
 }
 
