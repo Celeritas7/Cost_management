@@ -4,7 +4,7 @@
  "description": "Multi-currency expense tracking with location-aware shop entry and JR fare engine.",
  "start_url": "./index.html",
  "scope": "./",
- "display": "fullscreen",
+ "display": "standalone",
  "orientation": "portrait",
  "background_color": "#3b0764",
  "theme_color": "#3b0764",
