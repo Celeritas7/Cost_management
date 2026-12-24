@@ -6121,11 +6121,12 @@ function Modal({ children, onClose, sheet }) {
   };
   useEffect(() => { const t1 = setTimeout(reveal, 250), t2 = setTimeout(reveal, 600); return () => { clearTimeout(t1); clearTimeout(t2); }; }, [kbUp, vv.height, vv.top]);
   // Sheets hug the bottom edge on phones; on a wide screen they sit centred like a dialog.
+  // The bottom padding keeps the last button above the phone's own navigation buttons or gesture bar.
   const bottom = sheet && vv.width < 640;
   const maxH = bottom ? (kbUp ? vv.height : Math.round(vv.height * 0.8)) : Math.max(0, vv.height - 40);
   return (
     <div onClick={sheet ? onClose : undefined} style={{position:"fixed",top:vv.top,left:0,right:0,height:vv.height,background:"rgba(0,0,0,0.8)",display:"flex",alignItems:bottom?"flex-end":"center",justifyContent:"center",zIndex:z,padding:bottom?0:20}}>
-      <div ref={boxRef} className={sheet ? "cm-sheet-in" : undefined} onClick={sheet ? (e) => e.stopPropagation() : undefined} onFocus={() => setTimeout(reveal, 250)} style={{background:"#1a1a2e",borderRadius:bottom?"18px 18px 0 0":16,padding:16,width:"100%",maxWidth:sheet?460:360,maxHeight:maxH,overflowY:"auto"}}>
+      <div ref={boxRef} className={sheet ? "cm-sheet-in" : undefined} onClick={sheet ? (e) => e.stopPropagation() : undefined} onFocus={() => setTimeout(reveal, 250)} style={{background:"#1a1a2e",borderRadius:bottom?"18px 18px 0 0":16,padding:bottom?"16px 16px calc(16px + env(safe-area-inset-bottom))":16,width:"100%",maxWidth:sheet?460:360,maxHeight:maxH,overflowY:"auto"}}>
         {children}
       </div>
     </div>
