@@ -624,12 +624,12 @@ function patternGroup(r) {
   return "o";
 }
 // Counted spending per month or week, split into the three groups. Months with nothing still show.
-function patternBuckets(rows, per, from, to) {
+function patternBuckets(rows, per, from, to, partOf = patternGroup, parts = ["g", "t", "o"]) {
   const keyOf = (ymd) => (per === "week" ? patWeekOf(ymd) : ymd.slice(0, 7));
   const keys = [];
   for (let d = patDate(per === "week" ? patWeekOf(from) : from.slice(0, 8) + "01"); patYmd(d) <= to; per === "week" ? d.setDate(d.getDate() + 7) : d.setMonth(d.getMonth() + 1)) keys.push(keyOf(patYmd(d)));
-  const by = {}; keys.forEach((k) => (by[k] = { key: k, g: 0, t: 0, o: 0 }));
-  rows.forEach((r) => { const b = by[keyOf(r.date)]; if (b) b[patternGroup(r)] += Number(r.amount) || 0; });
+  const by = {}; keys.forEach((k) => (by[k] = { key: k, ...Object.fromEntries(parts.map((x) => [x, 0])) }));
+  rows.forEach((r) => { const b = by[keyOf(r.date)], x = partOf(r); if (b && x in b) b[x] += Number(r.amount) || 0; });
   return keys.map((k) => by[k]);
 }
 const inTrip = (ymd, trips) => trips.some((t) => ymd >= t.from && ymd <= t.to);
@@ -670,6 +670,120 @@ function patternShops(rows, from, to) {
     return { shop: s.shop, category: s.category, amount: Math.round(s.amount), visits: s.days.size,
       perMonth: Math.round((s.days.size / n) * 10) / 10, usual: patMedian([...s.days.values()]), series, trend };
   }).sort((a, b) => b.visits - a.visits || b.amount - a.amount);
+}
+
+// ── YOUR OWN GROUPS (step 4) · analysis settings only, never written onto an expense ──
+// Kept on this device. groups: [{id,name,parent}] any depth. cats/shops/entries say what sits where:
+//   cats[category] = group id ("" = you removed its group); a category with no key has its own starting group.
+//   shops[region|shop] and entries[entry id] = group id, only ever set by you.
+const GROUPS_KEY = "cost_management_groups";
+const FARE_CATEGORY = "Transportation";
+const grpCatId = (name) => "cat:" + name;
+const grpObj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([k, x]) => k && typeof x === "string")) : {});
+const grpHas = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+function cleanGroups(raw) {
+  const p = raw && typeof raw === "object" ? raw : {}, seen = new Set();
+  const groups = (Array.isArray(p.groups) ? p.groups : []).filter((g) => g && typeof g.id === "string" && g.id && !seen.has(g.id) && seen.add(g.id))
+    .map((g) => ({ id: g.id, name: String(g.name || "").trim().slice(0, 40) || "Group", parent: typeof g.parent === "string" ? g.parent : "" }));
+  const byId = Object.fromEntries(groups.map((g) => [g.id, g]));
+  // A missing parent, or a group inside itself, goes back to the top level.
+  groups.forEach((g) => { const path = new Set([g.id]); let c = g; while (c.parent) { if (!byId[c.parent] || path.has(c.parent)) { c.parent = ""; break; } path.add(c.parent); c = byId[c.parent]; } });
+  const strs = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === "string" && x))] : []);
+  return { groups, cats: grpObj(p.cats), shops: grpObj(p.shops), entries: grpObj(p.entries), pick: strs(p.pick),
+    views: (Array.isArray(p.views) ? p.views : []).filter((v) => v && v.id && v.name).map((v) => ({ id: String(v.id), name: String(v.name).slice(0, 40), ids: strs(v.ids) })).filter((v) => v.ids.length) };
+}
+function getGroups() { try { return cleanGroups(JSON.parse(localStorage.getItem(GROUPS_KEY) || "null")); } catch (e) { return cleanGroups(null); } }
+function setGroups(st) { try { localStorage.setItem(GROUPS_KEY, JSON.stringify(st)); return true; } catch (e) { return false; } }
+// Your saved groups plus a starting group for every category that hasn't got one.
+function groupsWithCategories(saved, catNames) {
+  const names = [...new Set([...catNames, FARE_CATEGORY])].filter(Boolean), st = cleanGroups(saved), live = new Set(names.map(grpCatId));
+  const used = new Set([...Object.values(st.cats), ...Object.values(st.shops), ...Object.values(st.entries), ...st.groups.map((g) => g.parent)]);
+  // A starting group you never touched goes when its category is deleted or renamed.
+  st.groups = st.groups.filter((g) => !(g.id.startsWith("cat:") && !live.has(g.id) && !g.parent && g.name === g.id.slice(4) && !used.has(g.id)));
+  names.forEach((n) => { if (!grpHas(st.cats, n) && !st.groups.some((g) => g.id === grpCatId(n))) st.groups.push({ id: grpCatId(n), name: n.slice(0, 40), parent: "" }); });
+  const ids = new Set(st.groups.map((g) => g.id));
+  st.pick = st.pick.filter((i) => ids.has(i));
+  st.views = st.views.map((v) => ({ ...v, ids: v.ids.filter((i) => ids.has(i)) })).filter((v) => v.ids.length);
+  return st;
+}
+// These groups and everything inside them.
+function groupsInside(groups, ids) {
+  const out = new Set(ids); let n;
+  do { n = out.size; groups.forEach((g) => { if (g.parent && out.has(g.parent)) out.add(g.id); }); } while (out.size > n);
+  return out;
+}
+// Tree order with depth, for the chips, menus and the list of groups.
+function groupsFlat(groups, parent = "", depth = 0) {
+  return groups.filter((g) => g.parent === parent).flatMap((g) => [{ ...g, depth }, ...groupsFlat(groups, g.id, depth + 1)]);
+}
+const groupAdd = (st, name, parent = "", id = "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)) =>
+  String(name || "").trim() ? { ...st, groups: [...st.groups, { id, name: String(name).trim().slice(0, 40), parent }] } : st;
+const groupRename = (st, id, name) => (String(name || "").trim() ? { ...st, groups: st.groups.map((g) => (g.id === id ? { ...g, name: String(name).trim().slice(0, 40) } : g)) } : st);
+const groupMove = (st, id, parent) => (parent && groupsInside(st.groups, [id]).has(parent) ? st : { ...st, groups: st.groups.map((g) => (g.id === id ? { ...g, parent } : g)) });
+// Removing a group: what was inside moves up one level. From the top level it goes back to Needs classification.
+function groupRemove(st, id, catNames) {
+  const g = st.groups.find((x) => x.id === id); if (!g) return st;
+  const up = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v === id ? g.parent : v]));
+  const cats = up(st.cats);
+  [...new Set([...catNames, FARE_CATEGORY])].forEach((n) => { if (!grpHas(cats, n) && grpCatId(n) === id) cats[n] = g.parent; });
+  return { ...st, cats, shops: up(st.shops), entries: up(st.entries), pick: st.pick.filter((x) => x !== id),
+    views: st.views.map((v) => ({ ...v, ids: v.ids.filter((x) => x !== id) })).filter((v) => v.ids.length),
+    groups: st.groups.filter((x) => x.id !== id).map((x) => (x.parent === id ? { ...x, parent: g.parent } : x)) };
+}
+// "" group = back to where it would sit without your choice.
+const groupPut = (st, kind, keys, id) => { const o = { ...st[kind] }; keys.forEach((k) => { if (id) o[k] = id; else delete o[k]; }); return { ...st, [kind]: o }; };
+const grpShopName = (r) => String((r._record ? r._record.shop : r.shop) || "").trim();
+const grpShopKey = (r) => regionOf(r) + "|" + grpShopName(r);
+// The one group an entry belongs to, or the reason it has none. Never guessed from a shop's name.
+function groupClassifier(st, shopList, catNames) {
+  const ids = new Set(st.groups.map((g) => g.id)), known = new Set([...catNames, FARE_CATEGORY].filter(Boolean)), listed = new Map();
+  shopList.forEach((s) => { const k = regionOf(s) + "|" + String(s.name || "").trim(); if (!listed.has(k)) listed.set(k, new Set()); if (known.has(s.category)) listed.get(k).add(s.category); });
+  const ofCat = (c) => { if (!known.has(c)) return ""; const g = grpHas(st.cats, c) ? st.cats[c] : grpCatId(c); return ids.has(g) ? g : ""; };
+  return (r) => {
+    const mine = st.entries[patEntryId(r)]; if (ids.has(mine)) return { group: mine, from: "entry" };
+    const k = grpShopKey(r), shop = grpShopName(r), yours = st.shops[k]; if (shop && ids.has(yours)) return { group: yours, from: "you" };
+    if ((mine === "" || yours === "")) return { group: "", why: "gone", suggest: "" };
+    const own = ofCat(r.category), inList = listed.get(k);
+    const place = (g) => (g ? { group: g, from: "category" } : { group: "", why: "gone", suggest: "" });
+    if (inList && inList.size) {
+      const gs = [...new Set([...inList].map(ofCat))];
+      return gs.length > 1 || (known.has(r.category) && own !== gs[0]) ? { group: "", why: "two", suggest: "" } : place(gs[0]);
+    }
+    // A route or a bike ride isn't a shop: it goes by the category it was saved with. So does an entry with no shop.
+    if (r.category === FARE_CATEGORY || (!shop && known.has(r.category))) return place(own);
+    return { group: "", why: inList || !known.has(r.category) ? "category" : "new", suggest: own };
+  };
+}
+// Every entry lands in exactly one of these, so they always add up to everything.
+function groupTotals(rows, isLeft, classOf, inside) {
+  const t = { shown: { amount: 0, count: 0 }, left: { amount: 0, count: 0 }, unsorted: { amount: 0, count: 0 }, other: { amount: 0, count: 0 }, all: { amount: 0, count: 0 } };
+  rows.forEach((r) => {
+    const g = classOf(r).group, here = !inside || inside.has(g);
+    const k = isLeft(r) ? (here ? "left" : "other") : !g ? "unsorted" : here ? "shown" : "other";
+    [t[k], t.all].forEach((x) => { x.amount += Number(r.amount) || 0; x.count += 1; });
+  });
+  return t;
+}
+// The Needs classification list: one line per shop and reason, largest first.
+function groupNeeds(rows, classOf) {
+  const m = new Map();
+  rows.forEach((r) => {
+    const c = classOf(r); if (c.group) return;
+    const k = grpShopKey(r) + "\u0000" + c.why;
+    const x = m.get(k) || { id: k, key: grpShopKey(r), shop: grpShopName(r), why: c.why, amount: 0, count: 0, rows: [], branches: new Set(), cats: new Set(), suggest: new Set() };
+    x.amount += Number(r.amount) || 0; x.count += 1; if (!x.rows.some((y) => patEntryId(y) === patEntryId(r))) x.rows.push(r);
+    if (r.place_name) x.branches.add(String(r.place_name).trim()); if (r.category) x.cats.add(r.category); x.suggest.add(c.suggest); m.set(k, x);
+  });
+  return [...m.values()].map((x) => ({ ...x, branches: [...x.branches], cats: [...x.cats], suggest: x.suggest.size === 1 && x.shop ? [...x.suggest][0] : "" }))
+    .sort((a, b) => b.amount - a.amount);
+}
+// What a selection is made of: the picked groups, or the groups inside when just one is picked. No overlap.
+function groupParts(groups, pick) {
+  const top = pick.filter((i) => { let g = groups.find((x) => x.id === i); while (g && g.parent) { if (pick.includes(g.parent)) return false; g = groups.find((x) => x.id === g.parent); } return !!g; });
+  const kids = top.length === 1 ? groups.filter((g) => g.parent === top[0]) : [];
+  const name = (i) => (groups.find((g) => g.id === i) || {}).name;
+  if (!kids.length) return top.map((i) => ({ id: i, name: name(i), inside: groupsInside(groups, [i]) }));
+  return [...kids.map((g) => ({ id: g.id, name: g.name, inside: groupsInside(groups, [g.id]) })), { id: top[0], name: name(top[0]) + " (not in a smaller group)", inside: new Set([top[0]]) }];
 }
 
 // ── GRAPH COVERAGE (v101) · says what the Overview is leaving out, so no expense is hidden silently ──
@@ -8360,14 +8474,15 @@ const PAT_GROUP_LABEL = { g: "Groceries (supermarket, convenience)", t: "Travel 
 const patMonthLabel = (ym) => MONTHS_SHORT[Number(ym.slice(5, 7))] + (ym.slice(5, 7) === "01" ? " " + ym.slice(2, 4) : "");
 const patDayLabel = (ymd) => `${Number(ymd.slice(8, 10))} ${MONTHS_SHORT[Number(ymd.slice(5, 7))]}`;
 const patTripLabel = (t) => t.from === t.to ? patDayLabel(t.from) : t.from.slice(0, 7) === t.to.slice(0, 7) ? `${Number(t.from.slice(8, 10))}–${patDayLabel(t.to)}` : `${patDayLabel(t.from)} – ${patDayLabel(t.to)}`;
-function PatStack({ data, label, height = 140 }) {
-  const W = 330, H = height, m = Math.max(1, ...data.map((d) => d.g + d.t + d.o)), bw = (W - 10) / Math.max(data.length, 1), every = Math.ceil(data.length / 8);
+const PAT_SERIES = ["g", "t", "o"].map((k) => ({ k, name: PAT_GROUP_LABEL[k], color: PAT_COL[k] }));
+function PatStack({ data, label, height = 140, series = PAT_SERIES }) {
+  const W = 330, H = height, m = Math.max(1, ...data.map((d) => series.reduce((a, x) => a + d[x.k], 0))), bw = (W - 10) / Math.max(data.length, 1), every = Math.ceil(data.length / 8);
   return (
     <svg viewBox={`0 0 ${W} ${H + 16}`} width="100%" style={{ display: "block" }} role="img" aria-label="Spending per period">
       {data.map((d, i) => {
         let y = H; const x = 5 + i * bw + bw * 0.15, w = bw * 0.7;
         return <g key={d.key}>
-          {["g", "t", "o"].map((k) => { const h = (d[k] / m) * (H - 8); y -= h; return h > 0 ? <rect key={k} x={x} y={y} width={w} height={h} fill={PAT_COL[k]} rx="2"><title>{label(d)} · {PAT_GROUP_LABEL[k]}: {fmt(Math.round(d[k]))}</title></rect> : null; })}
+          {series.map(({ k, name, color }) => { const h = (d[k] / m) * (H - 8); y -= h; return h > 0 ? <rect key={k} x={x} y={y} width={w} height={h} fill={color} rx="2"><title>{label(d)} · {name}: {fmt(Math.round(d[k]))}</title></rect> : null; })}
           {d.trip && <rect x={x} y={H + 1} width={w} height={3} fill={PAT_COL.trip} />}
           {i % every === 0 && <text x={x + w / 2} y={H + 14} textAnchor="middle" fontSize="10" fill="#888">{label(d)}</text>}
         </g>;
@@ -8386,9 +8501,184 @@ function PatBars({ data, height = 90, color = "#60a5fa", hi }) {
     </svg>
   );
 }
+// ── YOUR OWN GROUPS (step 4) · picker, Needs classification and the group editor, inside Patterns ──
+const GRP_COLORS = ["#10b981", "#38bdf8", "#f59e0b", "#a78bfa", "#f472b6", "#facc15", "#fb7185", "#94a3b8"];
+const GRP_WHY = { new: ["New shop", "#7dd3fc"], category: ["No category", "#fcd34d"], two: ["Two categories", "#f9a8d4"], gone: ["Group removed", "#fca5a5"] };
+const grpWhyText = (n) => n.why === "new" ? "Not in your shop list yet." + (n.cats.length ? ` You saved it under ${n.cats.join(", ")}.` : "")
+  : n.why === "category" ? "No category to go by." : n.why === "two" ? `Your shop list and this entry's category (${n.cats.join(", ")}) point to different groups.` : "The group it was in was removed.";
+function GroupSelect({ groups, value, onChange, label, first, skip, style }) {
+  return <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} style={style}>
+    {first != null && <option value="">{first}</option>}
+    {groupsFlat(groups).filter((g) => !skip || !skip.has(g.id)).map((g) => <option key={g.id} value={g.id}>{"› ".repeat(g.depth) + g.name}</option>)}
+  </select>;
+}
+function GroupPicker({ st, setPick, save, S }) {
+  const { theme } = useTheme();
+  const [name, setName] = useState(null);
+  const chip = (on) => ({ border: `1px solid ${on ? theme.primary : theme.cardBorder}`, background: on ? theme.primaryGlow : theme.inputBg, color: on ? "#fff" : theme.text, borderRadius: 999, padding: "7px 12px", fontSize: 12, margin: "0 6px 6px 0", cursor: "pointer", fontFamily: "inherit", minHeight: 34 });
+  const same = (ids) => ids.length === st.pick.length && ids.every((i) => st.pick.includes(i));
+  return (
+    <div style={S.card} data-grp="picker">
+      <div style={S.h2}>Look at spending by</div>
+      <div style={S.sub}>Pick one group or several. Picked groups are added together, each entry counted once.</div>
+      <div>
+        <button style={chip(!st.pick.length)} aria-pressed={!st.pick.length} onClick={() => setPick([])}>Everything</button>
+        {groupsFlat(st.groups).map((g) => { const on = st.pick.includes(g.id); return <button key={g.id} style={chip(on)} aria-pressed={on} onClick={() => setPick(on ? st.pick.filter((i) => i !== g.id) : [...st.pick, g.id])}>{"› ".repeat(g.depth) + g.name}</button>; })}
+      </div>
+      {st.views.length > 0 && <div style={{ ...S.head, marginTop: 8 }}>Saved views</div>}
+      {st.views.map((v) => <span key={v.id} style={{ ...chip(same(v.ids)), display: "inline-flex", alignItems: "center", padding: "0 4px 0 0" }}>
+        <button aria-pressed={same(v.ids)} onClick={() => setPick(v.ids)} style={{ background: "none", border: "none", color: "inherit", font: "inherit", cursor: "pointer", padding: "7px 4px 7px 12px" }}>★ {v.name}</button>
+        <button aria-label={"Remove view " + v.name} onClick={() => save({ ...st, views: st.views.filter((x) => x.id !== v.id) }, `Removed the view "${v.name}".`)} style={{ background: "none", border: "none", color: theme.textMuted, cursor: "pointer", minWidth: 28, minHeight: 32 }}>✕</button>
+      </span>)}
+      {st.pick.length > 0 && !st.views.some((v) => same(v.ids)) && (name == null
+        ? <div><button onClick={() => setName("")} style={S.link}>+ Save this as a view</button></div>
+        : <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <input aria-label="Name for this view" placeholder="Name, e.g. Everyday groceries" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} style={{ ...S.input, flex: 1 }} />
+            <button disabled={!name.trim()} style={{ ...S.btn(true), opacity: name.trim() ? 1 : 0.5 }} onClick={() => { save({ ...st, views: [...st.views, { id: "v" + Date.now().toString(36), name: name.trim(), ids: st.pick }] }, `Saved the view "${name.trim()}".`); setName(null); }}>Save</button>
+            <button style={S.btn(false)} onClick={() => setName(null)}>Cancel</button>
+          </div>)}
+    </div>
+  );
+}
+function NeedsClassification({ needs, st, save, S }) {
+  const { theme } = useTheme();
+  const [draft, setDraft] = useState({});
+  const [later, setLater] = useState([]);
+  const [open, setOpen] = useState(null);
+  const [all, setAll] = useState(false);
+  const nameOf = (id) => (st.groups.find((g) => g.id === id) || {}).name || "";
+  const ready = needs.filter((n) => n.suggest);
+  const list = [...needs.filter((n) => !later.includes(n.id)), ...needs.filter((n) => later.includes(n.id))], shown = all ? list : list.slice(0, 6);
+  const small = { ...S.btn(false), minHeight: 36, padding: "6px 10px", fontSize: 12 };
+  const acceptAll = () => { let next = st; ready.forEach((n) => { next = groupPut(next, "shops", [n.key], n.suggest); }); save(next, `Put ${patN(ready.length, "shop", "shops")} in the group you saved ${ready.length === 1 ? "it" : "them"} under.`); };
+  return (
+    <div style={S.card} data-grp="needs">
+      <div style={S.h2}>Needs classification {needs.length > 0 && <span style={{ background: theme.warning, color: "#1a1000", borderRadius: 999, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>{needs.length}</span>}</div>
+      <div style={S.sub}>{needs.length ? "These have no group yet. They still count in your totals. New ones appear here by themselves." : "Everything counted in this period is in a group."}</div>
+      {ready.length > 1 && <div style={{ marginBottom: 8 }}>
+        <button style={S.btn(true)} onClick={acceptAll}>Accept all {ready.length} suggestions</button>
+        <div style={{ fontSize: 11, color: theme.textMuted, marginTop: 4 }}>Puts each shop in the group for the category you saved it under, as shown below.</div>
+      </div>}
+      {shown.map((n) => {
+        const to = draft[n.id] != null ? draft[n.id] : n.suggest, one = open === n.id;
+        return <div key={n.id} data-grp-need={n.shop || "(no shop)"} style={{ borderTop: `1px solid ${theme.cardBorder}`, padding: "10px 0", opacity: later.includes(n.id) ? 0.6 : 1 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", overflowWrap: "anywhere" }}>{n.shop || "No shop name"}{n.branches.length > 0 && <span style={{ fontWeight: 400, fontSize: 11.5, color: theme.textMuted }}> · {n.branches.slice(0, 2).join(", ")}{n.branches.length > 2 ? ` +${n.branches.length - 2}` : ""}</span>}</div>
+              <div style={{ fontSize: 11.5, color: theme.textMuted }}>{patN(n.count, "entry", "entries")} · {fmt(Math.round(n.amount))}</div>
+            </div>
+            <span style={{ alignSelf: "flex-start", whiteSpace: "nowrap", fontSize: 10.5, fontWeight: 700, borderRadius: 6, padding: "2px 7px", color: GRP_WHY[n.why][1], background: GRP_WHY[n.why][1] + "22" }}>{GRP_WHY[n.why][0]}</span>
+          </div>
+          <div style={{ fontSize: 11.5, color: theme.textMuted, margin: "3px 0 7px" }}>{grpWhyText(n)}{n.suggest ? ` Suggested: ${nameOf(n.suggest)}.` : ""}</div>
+          {n.shop && <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <GroupSelect groups={st.groups} value={to} label={"Group for " + n.shop} first="Put in group…" onChange={(v) => setDraft({ ...draft, [n.id]: v })} style={{ ...S.input, flex: "1 1 140px", minHeight: 36 }} />
+            <button disabled={!to} style={{ ...small, ...(to ? { background: theme.primary, border: "none" } : { opacity: 0.5 }) }} onClick={() => save(groupPut(st, "shops", [n.key], to), `${n.shop} is in ${nameOf(to)}, now and for new entries.`)}>Always put it there</button>
+          </div>}
+          <div style={{ display: "flex", gap: 14 }}>
+            <button style={S.link} aria-expanded={one || !n.shop} onClick={() => setOpen(one ? null : n.id)}>{one ? "Close" : "One entry at a time"}</button>
+            {!later.includes(n.id) && list.length > 1 && <button style={S.link} onClick={() => setLater([...later, n.id])}>Later</button>}
+          </div>
+          {one && n.rows.map((r) => { const id = patEntryId(r); return <div key={id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0", fontSize: 12, color: theme.text }}>
+            <span style={{ flex: 1 }}>{patDayLabel(r.date)} · {fmt(Math.round(Number(r.amount)))}</span>
+            <GroupSelect groups={st.groups} value="" label={`Group for ${n.shop || "the entry"} on ${r.date}`} first="Only this entry…" onChange={(v) => v && save(groupPut(st, "entries", [id], v), `That entry is in ${nameOf(v)}.`)} style={{ ...S.input, width: 160, minHeight: 34, fontSize: 12 }} />
+          </div>; })}
+        </div>;
+      })}
+      {list.length > 6 && <button style={S.link} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${list.length}`}</button>}
+    </div>
+  );
+}
+function YourGroups({ rows, classOf, st, save, catNames, S }) {
+  const { theme } = useTheme();
+  const [show, setShow] = useState(false);
+  const [edit, setEdit] = useState(null); // group id
+  const [name, setName] = useState("");
+  const [add, setAdd] = useState("");
+  const [sure, setSure] = useState(false);
+  const [all, setAll] = useState(false);
+  // What sits directly in each group, by shop and where that came from.
+  const direct = useMemo(() => {
+    const m = {}; rows.forEach((r) => { const c = classOf(r); if (!c.group) return; const g = m[c.group] || (m[c.group] = {}), k = grpShopKey(r) + "\u0000" + c.from;
+      const x = g[k] || (g[k] = { id: k, key: grpShopKey(r), shop: grpShopName(r), from: c.from, amount: 0, count: 0, ids: new Set() }); x.amount += Number(r.amount) || 0; x.count += 1; x.ids.add(patEntryId(r)); });
+    return m;
+  }, [rows, classOf]);
+  const sum = (id) => { let amount = 0, count = 0; groupsInside(st.groups, [id]).forEach((g) => Object.values(direct[g] || {}).forEach((x) => { amount += x.amount; count += x.count; })); return { amount, count }; };
+  const cur = edit && st.groups.find((g) => g.id === edit), shops = cur ? Object.values(direct[cur.id] || {}).sort((a, b) => b.amount - a.amount) : [];
+  const parentName = cur && cur.parent ? (st.groups.find((g) => g.id === cur.parent) || {}).name : "";
+  const openGroup = (g) => { setEdit(g.id); setName(g.name); setAdd(""); setSure(false); setAll(false); };
+  const src = { category: "by category", you: "you chose", entry: "single entries" };
+  return (
+    <div style={S.card} data-grp="groups">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div style={S.h2}>Your groups</div>
+        <button style={{ ...S.btn(false), minHeight: 36, padding: "6px 12px" }} aria-expanded={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show and edit"}</button>
+      </div>
+      <div style={{ ...S.sub, margin: 0 }}>Started from your categories. Your groups and choices are kept on this phone and never written onto your entries.</div>
+      {show && <>
+        <div style={{ marginTop: 8 }}>
+          {groupsFlat(st.groups).map((g) => { const t = sum(g.id); return <button key={g.id} data-grp-row={g.name} onClick={() => openGroup(g)} style={{ width: "100%", display: "flex", gap: 8, alignItems: "center", background: "none", border: "none", borderTop: `1px solid ${theme.cardBorder}`, padding: `10px 0 10px ${Math.min(g.depth, 6) * 16}px`, color: "#fff", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+            <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere", fontSize: 13, fontWeight: g.depth ? 500 : 700 }}>{g.depth ? "› " : ""}{g.name}</span>
+            <span style={{ fontSize: 11.5, color: theme.textMuted, whiteSpace: "nowrap" }}>{fmt(Math.round(t.amount))} · {t.count}</span><span style={{ color: theme.textMuted }}>›</span>
+          </button>; })}
+        </div>
+        <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+          <input aria-label="New group name" placeholder="New group, e.g. Shopping" maxLength={40} value={edit ? "" : add} onChange={(e) => setAdd(e.target.value)} style={{ ...S.input, flex: 1 }} />
+          <button disabled={!add.trim()} style={{ ...S.btn(true), opacity: add.trim() ? 1 : 0.5 }} onClick={() => { save(groupAdd(st, add), `Added ${add.trim()}. Tap a group to move it inside.`); setAdd(""); }}>Add</button>
+        </div>
+      </>}
+      {cur && (
+        <Modal sheet onClose={() => { setEdit(null); setAdd(""); }}>
+          <div role="dialog" aria-label={"Edit group " + cur.name}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <div style={S.h2}>{cur.name}</div><button style={S.btn(true)} onClick={() => { setEdit(null); setAdd(""); }}>Done</button>
+            </div>
+            <div style={S.head}>Name</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input aria-label="Group name" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} style={{ ...S.input, flex: 1 }} />
+              <button disabled={!name.trim() || name.trim() === cur.name} style={{ ...S.btn(false), opacity: !name.trim() || name.trim() === cur.name ? 0.5 : 1 }} onClick={() => save(groupRename(st, cur.id, name), `Renamed to ${name.trim()}.`)}>Rename</button>
+            </div>
+            <div style={S.head}>Inside</div>
+            <GroupSelect groups={st.groups} value={cur.parent} label="Move this group inside" first="Nothing (top level)" skip={groupsInside(st.groups, [cur.id])} onChange={(v) => save(groupMove(st, cur.id, v), `Moved ${cur.name}.`)} style={{ ...S.input, width: "100%" }} />
+            <div style={S.head}>Add a group inside {cur.name}</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input aria-label="New group inside" placeholder="Name" maxLength={40} value={add} onChange={(e) => setAdd(e.target.value)} style={{ ...S.input, flex: 1 }} />
+              <button disabled={!add.trim()} style={{ ...S.btn(false), opacity: add.trim() ? 1 : 0.5 }} onClick={() => { save(groupAdd(st, add, cur.id), `Added ${add.trim()} inside ${cur.name}.`); setAdd(""); }}>Add</button>
+            </div>
+            <div style={S.head}>Shops and routes here in this period</div>
+            {!shops.length && <div style={{ fontSize: 12, color: theme.textMuted }}>None directly in this group.</div>}
+            {(all ? shops : shops.slice(0, 15)).map((x) => <div key={x.id} data-grp-shop={x.shop} style={{ borderTop: `1px solid ${theme.cardBorder}`, padding: "8px 0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, color: theme.text }}><span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{x.shop || "No shop name"} <span style={{ fontSize: 10.5, color: x.from === "category" ? theme.textMuted : theme.success }}>· {src[x.from]}</span></span><span style={{ whiteSpace: "nowrap" }}>{fmt(Math.round(x.amount))} · {x.count}</span></div>
+              <div style={{ display: "flex", gap: 6, marginTop: 5 }}>
+                {(x.shop || x.from === "entry") && <GroupSelect groups={st.groups} value="" label={"Move " + (x.shop || "these entries")} first="Move to…" skip={new Set([cur.id])} onChange={(v) => v && save(x.from === "entry" ? groupPut(st, "entries", [...x.ids], v) : groupPut(st, "shops", [x.key], v), `Moved ${x.shop || "them"}.`)} style={{ ...S.input, flex: 1, fontSize: 12 }} />}
+                {x.from !== "category" && <button style={{ ...S.btn(false), minHeight: 34, padding: "5px 10px", fontSize: 12 }} onClick={() => save(x.from === "entry" ? groupPut(st, "entries", [...x.ids], "") : groupPut(st, "shops", [x.key], ""), `Forgot your choice for ${x.shop || "them"}.`)}>Forget my choice</button>}
+              </div>
+            </div>)}
+            {shops.length > 15 && <button style={S.link} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${shops.length}`}</button>}
+            <div style={{ borderTop: `1px solid ${theme.cardBorder}`, marginTop: 12, paddingTop: 12 }}>
+              {sure ? <>
+                <div style={{ fontSize: 12, color: theme.text, marginBottom: 8 }}>{parentName ? `Everything inside moves up to ${parentName}.` : "Shops in it go to Needs classification. Groups inside it move to the top level."} No entry is deleted.</div>
+                <div style={{ display: "flex", gap: 6 }}><button style={{ ...S.btn(true), background: theme.danger }} onClick={() => { save(groupRemove(st, cur.id, catNames), `Removed the group ${cur.name}.`); setEdit(null); }}>Remove group</button><button style={S.btn(false)} onClick={() => setSure(false)}>Keep it</button></div>
+              </> : <button style={{ ...S.link, color: theme.danger }} onClick={() => setSure(true)}>Remove this group…</button>}
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
 function PatternsView({ allExpenses }) {
-  const { theme, getCatColor } = useTheme();
+  const { theme, getCatColor, categories, shops: shopList } = useTheme();
   const today = ymdToday();
+  // Your own groups (step 4)
+  const catNames = useMemo(() => (categories || []).map((c) => c.name).filter(Boolean), [categories]);
+  const [savedGroups, setSavedGroups] = useState(getGroups);
+  const st = useMemo(() => groupsWithCategories(savedGroups, catNames), [savedGroups, catNames]);
+  const [undo, setUndo] = useState(null); // { prev, msg }
+  const saveGroups = (next, msg) => { vibrate(10); const ok = setGroups(next); setSavedGroups(next); setUndo({ prev: st, msg: ok ? msg : msg + " This phone's storage is full, so it won't be remembered." }); };
+  useEffect(() => { if (!undo) return; const t = setTimeout(() => setUndo(null), 8000); return () => clearTimeout(t); }, [undo]);
+  const setPick = (ids) => { vibrate(10); const next = { ...st, pick: ids }; setGroups(next); setSavedGroups(next); };
+  const classOf = useMemo(() => { const f = groupClassifier(st, shopList || [], catNames), seen = new Map(); return (r) => { let c = seen.get(r); if (!c) { c = f(r); seen.set(r, c); } return c; }; }, [st, shopList, catNames]);
+  const inside = useMemo(() => (st.pick.length ? groupsInside(st.groups, st.pick) : null), [st]);
   const [span, setSpanRaw] = useState(getPatternSpan);
   const setSpan = (s) => { setSpanRaw(s); setPatternSpan(s); };
   const [leave, setLeaveRaw] = useState(getPatternLeaveOut);
@@ -8405,25 +8695,33 @@ function PatternsView({ allExpenses }) {
   const [tripForm, setTripForm] = useState(null);
 
   const from = useMemo(() => patternStart(allExpenses, span, today), [allExpenses, span, today]);
-  const rows = useMemo(() => allExpenses.filter((r) => r.date && r.date >= from && r.date <= today), [allExpenses, from, today]);
+  const allRows = useMemo(() => allExpenses.filter((r) => r.date && r.date >= from && r.date <= today), [allExpenses, from, today]);
+  const rows = useMemo(() => (inside ? allRows.filter((r) => inside.has(classOf(r).group)) : allRows), [allRows, inside, classOf]);
+  const isLeft = (r) => !full && !!patternWhy(r, leave);
+  const totals = useMemo(() => groupTotals(allRows, isLeft, classOf, inside), [allRows, leave, full, classOf, inside]);
+  const needs = useMemo(() => groupNeeds(allRows.filter((r) => !isLeft(r)), classOf), [allRows, leave, full, classOf]);
+  const parts = useMemo(() => (st.pick.length ? groupParts(st.groups, st.pick) : []), [st]);
+  const partOf = (r) => { const g = classOf(r).group; return "s" + parts.findIndex((p) => p.inside.has(g)); };
   const split = useMemo(() => patternSplit(rows, leave, full), [rows, leave, full]);
   const counted = split.counted;
+  const partSums = useMemo(() => parts.map((p, i) => { const a = counted.filter((r) => partOf(r) === "s" + i); return { ...p, k: "s" + i, color: GRP_COLORS[i % GRP_COLORS.length], amount: a.reduce((t, r) => t + (Number(r.amount) || 0), 0), count: a.length, shops: [...new Set(a.map(grpShopName).filter(Boolean))] }; }).filter((p, i) => p.count || (i < parts.length - 1 || parts.length === 1)), [parts, counted, classOf]);
+  const pickName = st.pick.map((i) => (st.groups.find((g) => g.id === i) || {}).name).join(" + ");
   const tripWeeks = useMemo(() => new Set(trips.flatMap((t) => { const out = []; for (let d = patDate(t.from); patYmd(d) <= t.to; d.setDate(d.getDate() + 1)) out.push(patWeekOf(patYmd(d))); return out; })), [trips]);
-  const buckets = useMemo(() => patternBuckets(counted, per, from, today).map((b) => ({ ...b, trip: per === "week" && tripWeeks.has(b.key) })), [counted, per, from, today, tripWeeks]);
+  const buckets = useMemo(() => (parts.length ? patternBuckets(counted, per, from, today, partOf, parts.map((_, i) => "s" + i)) : patternBuckets(counted, per, from, today)).map((b) => ({ ...b, trip: per === "week" && tripWeeks.has(b.key) })), [counted, per, from, today, tripWeeks, parts, classOf]);
   const days = useMemo(() => patternDays(counted, from, today, trips), [counted, from, today, trips]);
   const shopsList = useMemo(() => patternShops(counted, from, today), [counted, from, today]);
   const cats = useMemo(() => {
     const m = {}; counted.forEach((r) => { const c = m[r.category] || (m[r.category] = { name: r.category, amount: 0, count: 0 }); c.amount += Number(r.amount) || 0; c.count += 1; });
     return Object.values(m).sort((a, b) => b.amount - a.amount);
   }, [counted]);
-  const grocWeeks = useMemo(() => patternBuckets(counted.filter((r) => patternGroup(r) === "g"), "week", from, today).map((b) => ({ label: patDayLabel(b.key), v: b.g, key: b.key })), [counted, from, today]);
+  const grocWeeks = useMemo(() => patternBuckets(inside ? counted : counted.filter((r) => patternGroup(r) === "g"), "week", from, today, () => "v", ["v"]).map((b) => ({ label: patDayLabel(b.key), v: b.v, key: b.key })), [counted, from, today, inside]);
   const tripCost = (t) => rows.filter((r) => r.date >= t.from && r.date <= t.to && !patternWhy(r, leave)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const tripDays = (t) => Math.round((patDate(t.to) - patDate(t.from)) / 86400000) + 1;
 
   const toggle = (kind, value) => { vibrate(10); setLeave((l) => ({ ...l, [kind]: l[kind].includes(value) ? l[kind].filter((x) => x !== value) : [...l[kind], value] })); };
   const chipLabel = (c) => c.kind === "types" ? (c.value === "fixed" ? "Fixed entries" : c.value === "outlier" ? "Outliers" : (EXPENSE_TYPES[c.value]?.label || c.value))
     : c.kind === "ids" ? (c.sample ? `${c.sample.shop || c.sample.category} · ${patDayLabel(c.sample.date)}` : "One entry (not in this period)") : c.value;
-  const sumOf = (f) => { const a = rows.filter(f); return { amount: a.reduce((s, r) => s + (Number(r.amount) || 0), 0), count: a.length }; };
+  const sumOf = (f) => { const a = allRows.filter(f); return { amount: a.reduce((s, r) => s + (Number(r.amount) || 0), 0), count: a.length }; };
   const spanName = span === "all" ? "All time" : span === "3" ? "Last 3 months" : `Last ${span} months`;
 
   const card = { background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 14, padding: 14, marginBottom: 12 };
@@ -8448,36 +8746,54 @@ function PatternsView({ allExpenses }) {
   const findLc = find.trim().toLowerCase();
   const entryChoices = useMemo(() => {
     const seen = new Set(), list = [];
-    [...rows].sort((a, b) => b.amount - a.amount).forEach((r) => {
+    [...allRows].sort((a, b) => b.amount - a.amount).forEach((r) => {
       const id = patEntryId(r); if (seen.has(id)) return;
       if (findLc && !(`${r.shop} ${r.category} ${r.date} ${r.amount} ${r.notes || ""}`.toLowerCase().includes(findLc))) return;
       seen.add(id); list.push(r);
     });
     return list.slice(0, findLc ? 30 : 8);
-  }, [rows, findLc]);
+  }, [allRows, findLc]);
+  const S = { card, h2, sub, btn, input, head: { fontSize: 12.5, color: theme.textMuted, fontWeight: 600, margin: "12px 0 6px" },
+    link: { background: "none", border: "none", color: "#60a5fa", padding: "8px 0", cursor: "pointer", fontSize: 12.5, fontFamily: "inherit" } };
+  const n3 = (t) => `${fmt(Math.round(t.amount))} · ${patN(t.count, "entry", "entries")}`;
 
   return (
     <div>
+      <GroupPicker st={st} setPick={setPick} save={saveGroups} S={S} />
       <div style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
           <div style={{ minWidth: 0 }}>
-            <div style={h2}>What these patterns count</div>
+            <div style={h2}>{inside ? pickName : "What these patterns count"}</div>
             <div style={sub}>{spanName} · left-out spending is only hidden here, your entries stay as they are</div>
           </div>
-          <div style={segBox}>{[["3", "3 months"], ["6", "6"], ["12", "12"], ["all", "All"]].map(([k, l]) => <button key={k} style={seg(span === k)} onClick={() => setSpan(k)}>{l}</button>)}</div>
+          <div style={{ ...segBox, marginBottom: 8 }}>{[["3", "3 months"], ["6", "6"], ["12", "12"], ["all", "All"]].map(([k, l]) => <button key={k} style={seg(span === k)} onClick={() => setSpan(k)}>{l}</button>)}</div>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
           <div style={box(theme.success)} data-pat="counted">
-            <div style={{ fontSize: 11, color: theme.textMuted }}>Counted</div>
-            <div style={{ fontSize: 22, fontWeight: 800, color: "#fff" }}>{fmt(Math.round(split.countedAmount))}</div>
-            <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(split.counted.length, "entry", "entries")}{full ? " · everything" : ""}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>{inside ? "Counted" : "Counted, in a group"}</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#fff" }}>{fmt(Math.round(totals.shown.amount))}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(totals.shown.count, "entry", "entries")}</div>
           </div>
           <div style={box(theme.warning)} data-pat="left-out">
-            <div style={{ fontSize: 11, color: theme.textMuted }}>Left out</div>
-            <div style={{ fontSize: 22, fontWeight: 800, color: theme.warning }}>{fmt(Math.round(split.leftAmount))}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>Left out by you</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: theme.warning }}>{fmt(Math.round(split.leftAmount))}</div>
             <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(split.left.length, "entry", "entries")}</div>
           </div>
+          <div style={box("#38bdf8")} data-pat="unsorted">
+            <div style={{ fontSize: 11, color: theme.textMuted }}>Not classified yet</div>
+            <div style={{ fontSize: 16, fontWeight: 800, color: "#7dd3fc" }}>{fmt(Math.round(totals.unsorted.amount))}</div>
+            <div style={{ fontSize: 11, color: theme.textMuted }}>{patN(totals.unsorted.count, "entry", "entries")}</div>
+          </div>
         </div>
+        <div data-pat="sum" style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 8 }}>
+          {inside ? <>Other groups, not shown: {n3(totals.other)}. All four add up to {n3(totals.all)}. The charts below cover only your pick.</>
+            : <>All three add up to {n3(totals.all)}. The charts below cover everything except what you left out: {n3({ amount: split.countedAmount, count: split.counted.length })}.</>}
+        </div>
+        {inside && <div style={{ marginTop: 8 }}>{partSums.map((p) => <div key={p.id} data-grp-part={p.name} style={{ ...row, alignItems: "flex-start" }}>
+          <span style={{ width: 10, height: 10, borderRadius: 3, background: p.color, marginTop: 4, flexShrink: 0 }} />
+          <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 13, fontWeight: 600, color: "#fff" }}>{p.name}</div><div style={{ fontSize: 11, color: theme.textMuted, overflowWrap: "anywhere" }}>{p.shops.slice(0, 4).join(", ")}{p.shops.length > 4 ? ` +${p.shops.length - 4} more` : ""}</div></div>
+          <div style={{ textAlign: "right", fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>{fmt(Math.round(p.amount))}<div style={{ fontSize: 11, fontWeight: 400, color: theme.textMuted }}>{p.count}</div></div>
+        </div>)}</div>}
         <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, margin: "12px 0 6px" }}>Left out of patterns</div>
         <div>
           {full ? <span style={{ fontSize: 12, color: theme.textMuted }}>Showing everything. Nothing is left out right now.</span>
@@ -8495,14 +8811,17 @@ function PatternsView({ allExpenses }) {
         <div style={{ fontSize: 11, color: theme.textDim, marginTop: 8 }}>Remembered on this phone. Weekend peaks are never left out automatically.</div>
       </div>
 
+      <NeedsClassification needs={needs} st={st} save={saveGroups} S={S} />
+      <YourGroups rows={allRows.filter((r) => !isLeft(r))} classOf={classOf} st={st} save={saveGroups} catNames={catNames} S={S} />
+
       <div style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
-          <div><div style={h2}>Groceries, travel and everything else</div><div style={sub}>Per {per}, from counted spending</div></div>
+          <div><div style={h2}>{inside ? pickName : "Groceries, travel and everything else"}</div><div style={sub}>Per {per}, from counted spending</div></div>
           <div style={{ ...segBox, flexWrap: "nowrap", flexShrink: 0 }}><button style={seg(per === "month")} onClick={() => setPer("month")}>Month</button><button style={seg(per === "week")} onClick={() => setPer("week")}>Week</button></div>
         </div>
-        <PatStack data={buckets} label={(d) => per === "month" ? patMonthLabel(d.key) : patDayLabel(d.key)} />
+        <PatStack data={buckets} series={inside ? partSums : PAT_SERIES} label={(d) => per === "month" ? patMonthLabel(d.key) : patDayLabel(d.key)} />
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 11.5, color: theme.textMuted, marginTop: 6 }}>
-          {["g", "t", "o"].map((k) => <span key={k}><span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, background: PAT_COL[k], marginRight: 5 }} />{PAT_GROUP_LABEL[k]}</span>)}
+          {(inside ? partSums : PAT_SERIES).map((p) => <span key={p.k}><span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, background: p.color, marginRight: 5 }} />{p.name}</span>)}
           {per === "week" && trips.length > 0 && <span><span style={{ display: "inline-block", width: 9, height: 3, background: PAT_COL.trip, marginRight: 5, verticalAlign: "middle" }} />Trip week</span>}
         </div>
       </div>
@@ -8565,8 +8884,8 @@ function PatternsView({ allExpenses }) {
       </div>
 
       <div style={card}>
-        <div style={h2}>Grocery spending, week by week</div>
-        <div style={sub}>Supermarket and convenience stores, counted spending{trips.length ? " · trip weeks in orange" : ""}</div>
+        <div style={h2}>{inside ? pickName + ", week by week" : "Grocery spending, week by week"}</div>
+        <div style={sub}>{inside ? "Counted spending in your pick" : "Supermarket and convenience stores, counted spending"}{trips.length ? " · trip weeks in orange" : ""}</div>
         <PatBars data={grocWeeks} color={PAT_COL.g} hi={(d) => tripWeeks.has(d.key)} />
       </div>
 
@@ -8598,6 +8917,11 @@ function PatternsView({ allExpenses }) {
         ) : <button style={{ ...btn(false), marginTop: 8 }} onClick={() => setTripForm({ name: "", from: today, to: today })}>+ Add a trip</button>}
       </div>
 
+      {undo && <div role="status" data-grp="undo" style={{ position: "fixed", left: 12, right: 12, bottom: "calc(84px + env(safe-area-inset-bottom))", maxWidth: 520, margin: "0 auto", zIndex: 400, background: "#26263f", border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: "8px 8px 8px 14px", display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "#fff", boxShadow: "0 6px 20px rgba(0,0,0,.4)" }}>
+        <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{undo.msg}</span>
+        <button style={{ ...S.link, padding: "8px 10px", fontWeight: 700 }} onClick={() => { const back = { ...undo.prev, pick: st.pick }; setGroups(back); setSavedGroups(back); setUndo(null); }}>Undo</button>
+        <button aria-label="Close message" style={{ ...S.link, color: theme.textMuted, padding: "8px 10px" }} onClick={() => setUndo(null)}>✕</button>
+      </div>}
       {sheet && (
         <Modal sheet onClose={() => setSheet(false)}>
           <div>
@@ -8610,9 +8934,9 @@ function PatternsView({ allExpenses }) {
             {check("types", "fixed", "Fixed (rent, bills)", metaOf((r) => (r.expense_type || "normal") === "fixed"))}
             {check("types", "outlier", "Outliers", metaOf((r) => r.expense_type === "outlier"))}
             <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>By category</div>
-            {[...new Set([...rows.map((r) => r.category), ...leave.cats])].filter(Boolean).sort().map((c) => check("cats", c, c, metaOf((r) => r.category === c)))}
+            {[...new Set([...allRows.map((r) => r.category), ...leave.cats])].filter(Boolean).sort().map((c) => check("cats", c, c, metaOf((r) => r.category === c)))}
             <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>By shop</div>
-            {[...new Set([...rows.map((r) => r.shop), ...leave.shops])].filter(Boolean).sort().map((s) => check("shops", s, s, metaOf((r) => r.shop === s)))}
+            {[...new Set([...allRows.map((r) => r.shop), ...leave.shops])].filter(Boolean).sort().map((s) => check("shops", s, s, metaOf((r) => r.shop === s)))}
             <div style={{ fontSize: 12.5, color: theme.textMuted, fontWeight: 600, marginTop: 12 }}>Single entries</div>
             <input style={{ ...input, width: "100%", boxSizing: "border-box", margin: "6px 0" }} placeholder="Find an entry: shop, date or amount" value={find} onChange={(e) => setFind(e.target.value)} aria-label="Find an entry" />
             {!findLc && <div style={{ fontSize: 11, color: theme.textDim }}>Largest entries in this period</div>}
