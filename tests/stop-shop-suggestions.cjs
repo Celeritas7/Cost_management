@@ -117,7 +117,7 @@ const stored = id => C.getStops().find(s => s.id === id);
   Object.assign(context, {
     require: () => ({ jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'frag' }),
     useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => state[i] = typeof v === 'function' ? v(state[i]) : v]; },
-    useMemo: fn => fn(), useTheme: () => ({ theme, shops: [{ id: 1, name: 'Hoshi Mart', category: 'Supermarket' }], categories: [{ name: 'Supermarket' }, { name: 'Food' }], currency: 'JPY', getCatIcon: () => '', getCatColor: () => '#888', inputStyle: {} }),
+    usePlaces: () => ({ groups: [], ofKey: () => null, of: () => null }), PlaceHint: () => null, placeLeafKey: () => '', rememberPlaceAddress() {}, useMemo: fn => fn(), useTheme: () => ({ theme, shops: [{ id: 1, name: 'Hoshi Mart', category: 'Supermarket' }], categories: [{ name: 'Supermarket' }, { name: 'Food' }], currency: 'JPY', getCatIcon: () => '', getCatColor: () => '#888', inputStyle: {} }),
     Modal: ({ children }) => ({ type: 'modal', props: { children } }), Icon: () => null, CUR: { symbol: '¥' }, fmt: n => '¥' + n,
     stopDayLabel: () => 'Today', hhmm: () => '12:00', stopMins: () => 9, stopCoords: () => '35.8, 139.5', nearestShopPin: () => null, stopMapUrl: () => '#', confirm: () => false, setTimeout: () => 0,
     hubPlacesNearby: async () => { tapLookups++; return okReply(); }, saveBranch: b => { saved.push(b); return b; } });

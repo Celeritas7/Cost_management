@@ -559,7 +559,7 @@ const patStrList = (v) => (Array.isArray(v) ? [...new Set(v.map(String).filter(B
 function getPatternLeaveOut() {
   try {
     const s = localStorage.getItem(PATTERN_LEAVE_KEY);
-    if (s) { const p = JSON.parse(s) || {}; return { types: patStrList(p.types), cats: patStrList(p.cats), shops: patStrList(p.shops), ids: patStrList(p.ids) }; }
+    if (s) { const p = JSON.parse(s) || {}; return { types: patStrList(p.types), cats: patStrList(p.cats), shops: patStrList(p.shops), ids: patStrList(p.ids), ...(patStrList(p.places).length ? { places: patStrList(p.places) } : {}) }; }
   } catch (e) {}
   return { types: [...DEFAULT_PATTERN_LEAVE.types], cats: [], shops: [], ids: [] };
 }
@@ -593,6 +593,7 @@ function patternWhy(r, leave) {
   if (leave.ids.includes(patEntryId(r))) return "ids";
   if (leave.cats.includes(r.category)) return "cats";
   if (leave.shops.includes(r.shop)) return "shops";
+  if (leave.places && leave.places.length && leave.places.includes(placeRowKey(r))) return "places";
   if (leave.types.includes(r.expense_type || "normal")) return "types";
   return "";
 }
@@ -603,14 +604,14 @@ function patternSplit(rows, leave, full = false) {
     const why = full ? "" : patternWhy(r, leave);
     if (!why) { counted.push(r); return; }
     left.push(r);
-    const value = why === "ids" ? patEntryId(r) : why === "cats" ? r.category : why === "shops" ? r.shop : (r.expense_type || "normal");
+    const value = why === "ids" ? patEntryId(r) : why === "cats" ? r.category : why === "shops" ? r.shop : why === "places" ? placeRowKey(r) : (r.expense_type || "normal");
     const k = why + "\u0000" + value, g = groups.get(k) || { kind: why, value, amount: 0, count: 0, sample: r };
     g.amount += Number(r.amount) || 0; g.count += 1; groups.set(k, g);
   });
   const sum = (a) => a.reduce((s, r) => s + (Number(r.amount) || 0), 0);
   // Every saved choice gets a chip, even one with nothing in this period.
   const chips = [];
-  ["types", "cats", "shops", "ids"].forEach((kind) => leave[kind].forEach((value) => {
+  ["types", "cats", "shops", "places", "ids"].forEach((kind) => (leave[kind] || []).forEach((value) => {
     const g = groups.get(kind + "\u0000" + value);
     chips.push(g || { kind, value, amount: 0, count: 0, sample: null });
   }));
@@ -785,6 +786,224 @@ function groupParts(groups, pick) {
   if (!kids.length) return top.map((i) => ({ id: i, name: name(i), inside: groupsInside(groups, [i]) }));
   return [...kids.map((g) => ({ id: g.id, name: g.name, inside: groupsInside(groups, [g.id]) })), { id: top[0], name: name(top[0]) + " (not in a smaller group)", inside: new Set([top[0]]) }];
 }
+
+// ── ONE SHOP, ONE BRANCH (step 5) · your answers about shops saved under two names ──
+// A view only: every entry keeps the shop, branch and place it was saved with, and nothing is deleted.
+// Each different way a shop was saved is one "leaf" (region | shop | branch | Google place). Leaves join when
+// the shop and branch names are the same, or when YOU say so. Everything else is only listed for review.
+// Kept on this device: same = [{a,b,keep}], diff = [[a,b]], addr = { Google place: address it came with }.
+const PLACES_KEY = "cost_management_shop_matches", PLACES_EVT = "cm-shop-matches-changed", PATTERN_BY_KEY = "cost_management_pattern_by";
+// Short names people type, used only to suggest a match. Never to merge.
+const PLACE_BRANDS = [["familymart", "famima", "ファミマ"], ["7-eleven", "セブン"], ["gyomu super", "業務スーパー", "業スー"]];
+function cleanPlaceMatches(raw) {
+  const p = raw && typeof raw === "object" ? raw : {}, str = (x) => typeof x === "string" && !!x;
+  return { same: (Array.isArray(p.same) ? p.same : []).filter((x) => x && str(x.a) && str(x.b) && x.a !== x.b).map((x) => ({ a: x.a, b: x.b, keep: str(x.keep) ? x.keep : x.a })),
+    diff: (Array.isArray(p.diff) ? p.diff : []).filter((x) => Array.isArray(x) && str(x[0]) && str(x[1]) && x[0] !== x[1]).map((x) => [x[0], x[1]]), addr: grpObj(p.addr) };
+}
+function getPlaceMatches() { try { return cleanPlaceMatches(JSON.parse(localStorage.getItem(PLACES_KEY) || "null")); } catch (e) { return cleanPlaceMatches(null); } }
+function setPlaceMatches(m) {
+  let ok = true; try { localStorage.setItem(PLACES_KEY, JSON.stringify(m)); } catch (e) { ok = false; }
+  if (typeof window !== "undefined" && window.dispatchEvent) window.dispatchEvent(new Event(PLACES_EVT));
+  return ok;
+}
+const placeSame = (m, a, b, keep) => ({ ...m, same: [...m.same, { a, b, keep }] });
+const placeDiff = (m, a, b) => (a === b ? m : { ...m, diff: [...m.diff, [a, b]] });
+// The address a Google result came with, so it can be shown and compared later. Nothing is looked up for this.
+function rememberPlaceAddress(pid, address) {
+  const a = String(address || "").trim(); if (!pid || !a) return;
+  const m = getPlaceMatches(); if (m.addr[pid] !== a) setPlaceMatches({ ...m, addr: { ...m.addr, [pid]: a } });
+}
+const placeLeafKey = (x) => [x.region || "JPY", captureText(x.shop), captureText(x.branch), x.place_id || ""].join("|");
+// The shop and branch an entry was saved with; null for fares and entries with no shop.
+function placeOfRow(r) {
+  const shop = grpShopName(r); if (!shop || r.category === FARE_CATEGORY || r._leg) return null;
+  return { region: regionOf(r), shop, branch: String(r.place_name || "").trim(), place_id: r.place_id || "" };
+}
+const placeRowKey = (r) => { const p = placeOfRow(r); return p ? placeLeafKey(p) : ""; };
+const placeSquash = (s) => captureText(s).replace(/[^\p{L}\p{N}]+/gu, "");
+// An address in one comparable form, or "" when the text isn't an address. Same address = exactly the same after this.
+function placeAddress(s) {
+  const t = captureText(s).replace(/^(日本|japan)[、,\s]*/, "").replace(/〒?\s*\d{3}-\d{4}/, "").replace(/(丁目|番地|番)/g, "-").replace(/号/g, "");
+  if (!/\d/.test(t) || !(/[,、]|\d-\d|[都道府県市区町村]/.test(t))) return "";
+  const a = t.replace(/[^\p{L}\p{N}-]+/gu, "").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  return a.length >= 6 ? a : "";
+}
+// The chain and what is left of the name: "Famima Ageo station" → familymart + [ageo, station].
+function placeName(shop, branch, known) {
+  const t = captureText(shop); let key = "", rest = "";
+  const hit = [...PLACE_BRANDS, ...CAPTURE_BRANDS].flatMap((al) => al.filter((p) => shopPrefix(t, p)).map((p) => [al[0], p])).sort((a, b) => b[1].length - a[1].length)[0];
+  if (hit) { key = placeSquash(hit[0]); rest = t.slice(hit[1].length); }
+  else {
+    for (let n = 2; n < t.length && !key; n++) { const p = t.slice(0, n); if (known.has(p) && shopPrefix(t, p)) { key = placeSquash(p); rest = t.slice(n); } }
+    if (!key) key = placeSquash(t) || t;
+  }
+  const words = captureText(rest + " " + branch).split(/[^\p{L}\p{N}]+/u).map((w) => w.replace(/店$/, "")).filter((w) => w && w !== "store" && w !== "branch");
+  return { key, words, rest: words.join("") };
+}
+// "same" once spaces are ignored, "similar" when one name holds every word of the other, else "".
+function placeAlike(a, b) {
+  if (a.key !== b.key || !a.rest || !b.rest) return "";
+  if (a.rest === b.rest) return "same";
+  const [s, l] = a.words.length <= b.words.length ? [a, b] : [b, a];
+  if (s.words.every((w) => l.words.includes(w))) return "similar";
+  const [x, y] = a.rest.length <= b.rest.length ? [a.rest, b.rest] : [b.rest, a.rest];
+  return x.length >= 2 && /[ぁ-ヿ一-鿿]/.test(x) && y.includes(x) ? "similar" : "";
+}
+const PLACE_NEAR_M = 30, PLACE_CHAIN_NEAR_M = 50, PLACE_FAR_M = 300, PLACE_SPOT_M = 150;
+const placeLabel = (shop, branch) => (branch && captureText(branch) !== captureText(shop) ? `${shop} · ${branch}` : shop);
+function buildPlaces(expenses, branches, shops, matches) {
+  const leaves = new Map(), known = new Set(), m = cleanPlaceMatches(matches);
+  const leaf = (p, src) => {
+    const key = placeLeafKey(p); let l = leaves.get(key);
+    if (!l) { l = { key, region: p.region || "JPY", shop: String(p.shop).trim(), branch: String(p.branch || "").trim(), pid: p.place_id || "", count: 0, amount: 0, last: "", cats: {}, src: new Set(), spots: [] }; leaves.set(key, l); known.add(captureText(l.shop)); }
+    l.src.add(src); return l;
+  };
+  // The shop list first, so its spelling is the one shown.
+  (shops || []).forEach((s) => { if (s && String(s.name || "").trim() && s.category !== FARE_CATEGORY) { const l = leaf({ region: regionOf(s), shop: s.name }, "Shop list"); if (s.category) l.cats[s.category] = (l.cats[s.category] || 0) + 0.5; } });
+  (branches || []).forEach((b) => {
+    if (!b || !String(b.shop || "").trim()) return;
+    const l = leaf(b, b.source === "capture" ? "Find near me" : "Stop");
+    if (captureCoordinates(branchPos(b))) l.spots.push(branchPos(b));
+  });
+  (expenses || []).forEach((r) => {
+    const p = placeOfRow(r); if (!p) return;
+    const l = leaf(p, p.place_id ? "Find near me" : "Your entries");
+    l.count += 1; l.amount += Number(r.amount) || 0; if (r.date > l.last) l.last = r.date; if (r.category) l.cats[r.category] = (l.cats[r.category] || 0) + 1;
+  });
+  leaves.forEach((l) => {
+    l.name = placeName(l.shop, l.branch, known); l.addr = m.addr[l.pid] || (placeAddress(l.branch) ? l.branch : ""); l.addrKey = placeAddress(l.addr);
+    // One name saved at spots far apart says nothing about where the entries were: no location is used.
+    l.apart = l.spots.some((s) => distanceMeters(s, l.spots[0]) > PLACE_SPOT_M); l.pos = l.spots.length && !l.apart ? l.spots[0] : null;
+    l.bare = !l.branch && !l.pid && !l.name.rest;
+  });
+  // Join: exact same shop + branch first (unless Google has several places under it), then your answers in order.
+  const up = new Map(), keep = new Map();
+  const root = (k) => { while (up.has(k)) k = up.get(k); return k; };
+  const parted = (a, b) => m.diff.some(([x, y]) => { const p = root(x), q = root(y); return (p === a && q === b) || (p === b && q === a); });
+  const join = (a, b, k) => { a = root(a); b = root(b); if (a === b) { if (k) keep.set(a, k); return; } if (parted(a, b)) return; up.set(b, a); if (k) keep.set(a, k); };
+  const byText = new Map();
+  leaves.forEach((l) => { if (!l.branch) return; const t = [l.region, captureText(l.shop), captureText(l.branch)].join("|"); byText.set(t, [...(byText.get(t) || []), l]); });
+  byText.forEach((ls) => { if (ls.length === 2 && ls.some((l) => !l.pid)) join(ls[0].key, ls[1].key); });
+  m.same.forEach((x) => join(x.a, x.b, x.keep));
+  const by = new Map(), groupOfLeaf = new Map();
+  leaves.forEach((l) => { const r = root(l.key); by.set(r, [...(by.get(r) || []), l]); });
+  const groups = [...by.entries()].map(([r, ls]) => {
+    const main = ls.find((l) => l.key === keep.get(r)) || [...ls].sort((a, b) => (b.branch ? 1 : 0) - (a.branch ? 1 : 0) || b.count - a.count || (b.pid ? 1 : 0) - (a.pid ? 1 : 0) || a.key.localeCompare(b.key))[0];
+    const cats = {}; ls.forEach((l) => Object.entries(l.cats).forEach(([c, n]) => (cats[c] = (cats[c] || 0) + n)));
+    const g = { id: main.key, root: r, main, leaves: ls, region: main.region, shop: main.shop, branch: main.branch, label: placeLabel(main.shop, main.branch), bare: ls.every((l) => l.bare),
+      count: ls.reduce((s, l) => s + l.count, 0), amount: ls.reduce((s, l) => s + l.amount, 0), last: ls.reduce((s, l) => (l.last > s ? l.last : s), ""),
+      pids: [...new Set(ls.map((l) => l.pid).filter(Boolean))], pos: main.pos || (ls.find((l) => l.pos) || {}).pos || null, addr: main.addr || (ls.find((l) => l.addr) || {}).addr || "",
+      src: [...new Set(ls.flatMap((l) => [...l.src]))], also: [...new Set(ls.map((l) => placeLabel(l.shop, l.branch)))].filter((n) => captureText(n) !== captureText(placeLabel(main.shop, main.branch))),
+      category: (Object.entries(cats).sort((a, b) => b[1] - a[1])[0] || [""])[0] };
+    ls.forEach((l) => groupOfLeaf.set(l.key, g));
+    return g;
+  });
+  // Two spellings of a chain you joined: every branch saved under the other spelling belongs to the kept chain.
+  const chainAs = new Map(), textOf = (l) => l.region + "|" + captureText(l.shop), chainNames = new Map();
+  groups.forEach((g) => { if (g.bare && g.leaves.length > 1) g.leaves.forEach((l) => { if (l !== g.main) chainAs.set(textOf(l), g.main); }); });
+  leaves.forEach((l) => { if (!chainNames.has(textOf(l))) chainNames.set(textOf(l), l.shop); });
+  groups.forEach((g) => { const as = chainAs.get(textOf(g.main)) || g.main; g.chainKey = textOf(as); g.chain = chainNames.get(g.chainKey) || as.shop; });
+  const split = new Set(groups.filter((g) => !g.bare).map((g) => g.chainKey)); groups.forEach((g) => { g.split = split.has(g.chainKey); });
+  const ofKey = (k) => groupOfLeaf.get(k) || null;
+  return { leaves, groups, known, matches: m, parted, ofKey, of: (r) => ofKey(placeRowKey(r)) };
+}
+// How two shops compare. null = nothing worth showing. info = clearly two shops, shown only for your information.
+function comparePlaces(a, b) {
+  if (a.region !== b.region) return null;
+  if (a.bare !== b.bare) return null;
+  const some = (f) => a.leaves.some((x) => b.leaves.some((y) => f(x, y)));
+  let d = Infinity; a.leaves.forEach((x) => b.leaves.forEach((y) => { if (x.pos && y.pos) d = Math.min(d, distanceMeters(x.pos, y.pos)); }));
+  const samePid = a.pids.some((p) => b.pids.includes(p)), otherPid = !samePid && a.pids.length > 0 && b.pids.length > 0;
+  const sameAddr = some((x, y) => x.addrKey && x.addrKey === y.addrKey), chain = a.main.name.key === b.main.name.key;
+  const alike = a.bare ? (chain ? "same" : "") : some((x, y) => placeAlike(x.name, y.name) === "same") ? "same" : placeAlike(a.main.name, b.main.name);
+  const located = d !== Infinity, near = d <= PLACE_NEAR_M, far = d > PLACE_FAR_M && located;
+  const ev = [];
+  if (!a.bare) {
+    ev.push(samePid ? ["ok", "Same Google place"] : otherPid ? ["no", "Different Google places"] : ["mid", a.pids.length || b.pids.length ? "Only one has a Google place" : "No Google place on either"]);
+    ev.push(sameAddr ? ["ok", "Same address"] : a.addr && b.addr ? ["no", "Addresses are written differently"] : ["mid", a.addr || b.addr ? "Only one has an address saved" : "No address saved on either"]);
+    ev.push(located ? [d <= PLACE_SPOT_M ? "ok" : "no", `${Math.round(d)} m apart`] : ["mid", "No location saved to compare"]);
+  }
+  ev.push(alike === "same" ? ["ok", a.bare ? "Same shop name, spelled differently" : "Same name once spaces and short names are ignored"] : alike ? ["ok", "Similar name"] : chain ? ["mid", "Same chain, different branch names"] : ["no", "Different names"]);
+  const out = (score, verdict, info = false) => ({ id: a.id + "\u0001" + b.id, a, b, ev, d, score, verdict, info });
+  if (samePid) return out(5, "Very likely the same shop. Please check.");
+  if (otherPid) {
+    if (alike === "same" && !far) return out(1, "The same name, but Google has two places. Look carefully.");
+    return near || sameAddr ? out(0, "Different shops close together, so they stay apart.", true) : null;
+  }
+  if (sameAddr) return chain || alike ? out(4, "Very likely the same shop. Please check.") : out(1, "The same address, but different names. It could be two shops in one building.");
+  if (far) return null;
+  if (alike && d <= PLACE_SPOT_M) return out(3, "Likely the same shop. Please check.");
+  if (alike) return out(2, a.bare ? "Probably one shop written two ways. Please check." : "Maybe the same shop. Only the name matches.");
+  if (chain && d <= PLACE_CHAIN_NEAR_M) return out(2, "Maybe the same shop: one chain, very close, two branch names.");
+  return near ? out(1, "Only close together. That is not proof, so look carefully.") : null;
+}
+// Pairs for you to check, best first, and the ones that clearly stay apart.
+function placePairs(places) {
+  const buckets = new Map(), put = (k, g) => { const s = buckets.get(k); if (s) s.add(g); else buckets.set(k, new Set([g])); };
+  places.groups.forEach((g) => g.leaves.forEach((l) => { put("n" + l.name.key, g); if (l.pid) put("p" + l.pid, g); if (l.addrKey) put("a" + l.addrKey, g); if (l.pos) put("l" + l.region, g); }));
+  const seen = new Set(), review = [], apart = [];
+  buckets.forEach((set) => { const gs = [...set]; for (let i = 0; i < gs.length; i++) for (let j = i + 1; j < gs.length; j++) {
+    const [a, b] = gs[i].count >= gs[j].count ? [gs[i], gs[j]] : [gs[j], gs[i]], id = [a.id, b.id].sort().join("\u0001");
+    if (seen.has(id)) continue; seen.add(id);
+    if (places.parted(a.root, b.root)) continue;
+    const c = comparePlaces(a, b); if (c) (c.info ? apart : review).push(c);
+  } });
+  const w = (p) => p.a.amount + p.b.amount;
+  return { review: review.sort((x, y) => y.score - x.score || w(y) - w(x) || x.id.localeCompare(y.id)), apart };
+}
+// While you add an entry: shops you already have that this one may be. q = { region, shop, branch, place_id, address, lat, lng }.
+// Being close is never enough: the chain, name, address or Google place has to match too.
+function suggestPlaces(places, q, here = null) {
+  const none = { best: null, more: [], key: "" };
+  if (!q || captureText(q.shop).length < 2) return none;
+  const region = q.region || "JPY", key = placeLeafKey({ ...q, region }), own = places.ofKey(key), text = captureText(placeLabel(q.shop, q.branch));
+  // Already exactly the branch you keep: nothing to suggest.
+  const kept = (g) => captureText(g.shop) === captureText(q.shop) && captureText(g.branch) === captureText(q.branch);
+  const pos = captureCoordinates(branchPos(q)) ? branchPos(q) : null, at = pos || here;
+  const name = placeName(q.shop, q.branch, places.known), addrKey = placeAddress(q.address) || placeAddress(q.branch), bare = !q.branch && !q.place_id && !name.rest;
+  const no = (g) => places.matches.diff.some(([x, y]) => (x === key && g.leaves.some((l) => l.key === y)) || (y === key && g.leaves.some((l) => l.key === x)));
+  const list = [];
+  for (const g of places.groups) {
+    if (g.region !== region || no(g)) continue;
+    const d = at && g.pos ? Math.round(distanceMeters(at, g.pos)) : null, row = (score) => list.push({ ...g, score, d });
+    if (kept(g)) { if (g === own || (q.place_id && g.pids.includes(q.place_id)) || !q.place_id || !g.pids.length) return none; continue; }
+    const samePid = !!q.place_id && g.pids.includes(q.place_id), chain = g.main.name.key === name.key;
+    if (samePid) row(6);
+    else if (own === g) row(g.leaves.length > 1 ? 6 : 0);
+    else if (q.place_id && g.pids.length) continue;
+    else if (bare) { if (chain && g.bare) row(captureText(g.shop) === captureText(q.shop) ? 0 : 3); }
+    else if (g.bare) continue;
+    else {
+      const alike = g.leaves.some((l) => placeAlike(l.name, name) === "same") ? "same" : placeAlike(g.main.name, name), far = pos && d != null && d > PLACE_FAR_M;
+      if (chain && addrKey && g.leaves.some((l) => l.addrKey === addrKey)) row(5);
+      else if (alike && !far) row(alike === "same" ? 4 : 3);
+      else if (chain && pos && d != null && d <= PLACE_CHAIN_NEAR_M) row(2);
+      else if (chain && !far) row(1);
+    }
+  }
+  list.sort((a, b) => b.score - a.score || (a.d == null ? 1e9 : a.d) - (b.d == null ? 1e9 : b.d) || b.count - a.count);
+  const best = list[0] && list[0].score >= 2 ? list[0] : null;
+  return { best, more: best ? list.slice(1).filter((g) => g.score >= 1).slice(0, 2) : [], key, text };
+}
+// Entries renamed for a list by chain or by branch. Copies only: amounts, dates and the entries stay as they are.
+function placeRows(rows, places, by) {
+  return rows.map((r) => { const g = places.of(r); return g ? { ...r, shop: by === "branch" ? placeListLabel(g) : g.chain } : r; });
+}
+const placeListLabel = (g) => (g.bare ? (g.split ? `${g.chain} · No branch saved` : g.chain) : g.branch ? placeLabel(g.chain, g.branch) : g.label);
+// Chains with their branches, largest first.
+function placeChains(places) {
+  const m = new Map();
+  places.groups.forEach((g) => { if (!g.count && g.bare) return; const c = m.get(g.chainKey) || { key: g.chainKey, name: g.chain, count: 0, amount: 0, places: [] }; c.count += g.count; c.amount += g.amount; c.places.push(g); m.set(g.chainKey, c); });
+  return [...m.values()].map((c) => ({ ...c, places: c.places.sort((a, b) => a.bare - b.bare || b.amount - a.amount), branches: c.places.filter((g) => !g.bare).length })).sort((a, b) => b.amount - a.amount || b.count - a.count);
+}
+// What to leave out for one line of the list: the shop name when all of it is that line, else its exact branches.
+function placeLeave(places, by, label) {
+  const mine = places.groups.filter((g) => (by === "branch" ? placeListLabel(g) : g.chain) === label), ls = mine.flatMap((g) => g.leaves), set = new Set(ls), shops = new Set(), keys = new Set();
+  ls.forEach((l) => { const all = by === "chain" && [...places.leaves.values()].every((x) => x.shop !== l.shop || set.has(x)); if (all) shops.add(l.shop); else keys.add(l.key); });
+  return { shops: [...shops], places: [...keys] };
+}
+function getPatternBy() { try { return localStorage.getItem(PATTERN_BY_KEY) === "branch" ? "branch" : "chain"; } catch (e) { return "chain"; } }
+function setPatternBy(v) { try { localStorage.setItem(PATTERN_BY_KEY, v); } catch (e) {} }
 
 // ── GRAPH COVERAGE (v101) · says what the Overview is leaving out, so no expense is hidden silently ──
 // The year filter is seeded to the newest year, and the trend chart looks back 12 months by default.
@@ -2580,7 +2799,7 @@ function stopShopSuggestions(res, pos, catalogue, allExpenses, validCats) {
   return rankCaptureShops(places, catalogue, "", pos, 300).filter((c) => captureCoordinates(c)).map((c) => {
     const p = capturePlace(c, allExpenses, catalogue);
     const inf = inferCategory(p.shop, allExpenses, c.place_types || [], validCats);
-    return { shop: p.shop, branch: p.place_name || "", place_id: p.place_id, lat: c.lat, lng: c.lng, _d: c.distance_m, known: c.known, cat: inf && inf.category };
+    return { shop: p.shop, branch: p.place_name || "", place_id: p.place_id, lat: c.lat, lng: c.lng, _d: c.distance_m, known: c.known, cat: inf && inf.category, ...(c.address ? { address: c.address } : {}) };
   });
 }
 // env: { cfg, branches, now, online, visible, lookup(pos) → hub reply, suggest(res, pos) → list }
@@ -2701,6 +2920,35 @@ async function hubStayLookup(device, since) {
   return { ...row, lat: at.lat, lng: at.lng, last_seen_at: at.last_seen_at, until: at.until != null ? at.until : row.until };
 }
 
+// ── ONE SHOP, ONE BRANCH (step 5) · the suggestion shared by Find near me, Stops to log and adding by hand ──
+function usePlaces(expenses) {
+  const { shops } = useTheme();
+  const branches = useBranches();
+  const [matches, setMatches] = useState(getPlaceMatches);
+  useEffect(() => { const h = () => setMatches(getPlaceMatches()); window.addEventListener(PLACES_EVT, h); return () => window.removeEventListener(PLACES_EVT, h); }, []);
+  return useMemo(() => buildPlaces(expenses, branches, shops, matches), [expenses, branches, shops, matches]);
+}
+// "You already have this branch". Only a tap uses it; "different" is remembered so it isn't asked again.
+function PlaceHint({ places, q, here = null, onUse, disabled = false }) {
+  const { theme } = useTheme();
+  const s = useMemo(() => suggestPlaces(places, q, here), [places, q.shop, q.branch, q.place_id, q.address, q.lat, q.lng, here]);
+  if (!s.best) return null;
+  const b = s.best, what = b.bare ? "shop" : "branch", btn = { borderRadius: 9, padding: "8px 11px", fontSize: 12, fontWeight: 650, cursor: "pointer", minHeight: 38, fontFamily: "inherit" };
+  const facts = [b.d != null ? `${b.d} m away` : "", b.count ? patN(b.count, "entry", "entries") : "", b.last ? `last on ${patDayLabel(b.last)}` : ""].filter(Boolean).join(" · ");
+  return (
+    <div data-place-hint={b.label} style={{ border: `1px solid ${theme.primary}`, background: theme.primaryGlow, borderRadius: 10, padding: 10, margin: "0 0 10px" }}>
+      <div style={{ fontSize: 11, color: theme.textMuted }}>{b.score >= 4 ? `You already have this ${what}` : `Is it this ${what} you already have?`}</div>
+      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", overflowWrap: "anywhere" }}>{b.label}</div>
+      {facts && <div style={{ fontSize: 11, color: theme.textMuted }}>{facts}</div>}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+        <button type="button" disabled={disabled} onClick={() => onUse(b)} style={{ ...btn, border: "none", background: theme.primary, color: "#fff" }}>Use this {what}</button>
+        <button type="button" disabled={disabled} onClick={() => setPlaceMatches(placeDiff(getPlaceMatches(), s.key, b.id))} style={{ ...btn, border: `1px solid ${theme.cardBorder}`, background: "transparent", color: theme.text }}>It's a different {what}</button>
+      </div>
+      {s.more.length > 0 && <div style={{ fontSize: 11, color: theme.textMuted, marginTop: 8 }}>Other matches: {s.more.map((g) => <button type="button" key={g.id} disabled={disabled} onClick={() => onUse(g)} style={{ background: "none", border: "none", color: "#60a5fa", padding: "4px 8px 4px 0", fontSize: 11.5, cursor: "pointer", fontFamily: "inherit" }}>{g.label}{g.d != null ? ` (${g.d} m)` : ""}</button>)}</div>}
+    </div>
+  );
+}
+
 function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = {}, onRemember, onLog, onDismiss, onBlock, onCheckDup, onClose }) {
   const { theme, shops, categories = [], currency, getCatIcon, getCatColor, inputStyle } = useTheme();
   const [drafts, setDrafts] = useState({});
@@ -2712,8 +2960,13 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
   const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
   const validCats = useMemo(() => categories.map((c) => c.name), [categories]);
   // Saved outlets in reach of each stop. Exactly one → filled in; several → the stop asks.
-  const nearBy = useMemo(() => { const m = {}; stops.forEach((s) => { m[s.id] = branchesNear(s, branches, s.region || currency); }); return m; }, [stops, branches, currency]);
-  const fromBranch = (b, kind) => ({ shop: b.shop, branch: b.branch || "", place_id: b.place_id || null, blat: Number(b.lat), blng: Number(b.lng), bkind: kind, bd: b._d, cat: b.cat || null });
+  const places = usePlaces(allExpenses);
+  // Two saved names you joined as one branch count as one here, so the stop doesn't ask between them.
+  const nearBy = useMemo(() => {
+    const m = {}, one = (list) => { const seen = new Map(); list.forEach((b) => { const g = places.ofKey(placeLeafKey(b)), k = g ? g.id : b.id, cur = seen.get(k); if (!cur || (g && placeLeafKey(cur) !== g.id && placeLeafKey(b) === g.id)) seen.set(k, b); }); return [...seen.values()]; };
+    stops.forEach((s) => { m[s.id] = one(branchesNear(s, branches, s.region || currency)); }); return m;
+  }, [stops, branches, currency, places]);
+  const fromBranch = (b, kind) => ({ shop: b.shop, branch: b.branch || "", place_id: b.place_id || null, blat: Number(b.lat), blng: Number(b.lng), bkind: kind, bd: b._d, cat: b.cat || null, address: b.address || "" });
   const draftOf = (s) => {
     if (drafts[s.id]) return drafts[s.id];
     const auto = branchAuto(nearBy[s.id]);
@@ -2757,6 +3010,7 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
       const at = captureCoordinates(branchPos({ lat: dr.blat, lng: dr.blng })) ? { lat: dr.blat, lng: dr.blng } : branchPos(s);
       saveBranch({ region: s.region || currency, shop: dr.shop, branch, place_id: dr.place_id || null, ...at, source: dr.bkind === "lookup" ? "capture" : "stop" });
     }
+    if (branch && dr.bkind === "lookup") rememberPlaceAddress(dr.place_id, dr.address);
     const sp = spotFor(s, dr.shop);
     if (sp && sp.area && dr.remember !== false) onRemember(s, dr.shop, sp.area);
     setFadingId(s.id); setTimeout(() => setFadingId(null), 300);
@@ -2831,6 +3085,8 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
               {dr.shop && dr.bkind !== "saved" && dr.bkind !== "lookup" && (
                 <input aria-label="Branch" value={dr.branch || ""} onChange={(e) => setDraft(s, { branch: e.target.value, place_id: null, bkind: e.target.value.trim() ? "typed" : null, blat: null, blng: null })} placeholder="Branch (optional), e.g. Station East Exit" disabled={busy} style={{ ...inputStyle, width: "100%", padding: "8px 10px", fontSize: 13, marginBottom: 6 }} />
               )}
+              {dr.shop && !showList && dr.bkind !== "saved" && <PlaceHint places={places} disabled={busy} here={branchPos(s)} q={{ region: s.region || currency, shop: dr.shop, branch: dr.branch, place_id: dr.place_id, address: dr.address, ...(dr.blat != null ? { lat: dr.blat, lng: dr.blng } : hasBranch ? branchPos(s) : {}) }}
+                onUse={(g) => setDraft(s, { shop: g.shop, branch: g.branch, place_id: dr.place_id || g.pids[0] || null, cat: dr.cat || g.category || null, ...(g.pos ? { bkind: "saved", bd: Math.round(distanceMeters(branchPos(s), g.pos)), ...(dr.blat != null ? {} : { blat: g.pos.lat, blng: g.pos.lng }) } : { bkind: g.branch ? dr.bkind || "typed" : null }) })} />}
               {isNew && (
                 <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5, color: theme.textMuted, marginBottom: 6, cursor: "pointer" }}>
                   <input type="checkbox" checked={dr.saveBranch !== false} onChange={(e) => setDraft(s, { saveBranch: e.target.checked })} disabled={busy} style={{ margin: 0 }} />
@@ -4685,7 +4941,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   const ADD_COLOR = ["#2563eb","#f59e0b","#10b981","#ef4444","#8b5cf6","#ec4899","#06b6d4","#f97316","#14b8a6","#a78bfa","#64748b","#84cc16"];
   const today = new Date(); const yest = new Date(Date.now() - 86400000);
   const isoOfDate = (d) => ymdLocal(d);
-  const blankRow = (d) => ({ id: ++_rid, date: d, cat: null, shop: null, type: "normal", tags: [], amount: "" });
+  const blankRow = (d) => ({ id: ++_rid, date: d, cat: null, shop: null, place: null, type: "normal", tags: [], amount: "" });
 
   const [mode, setMode] = useState("quick"); // quick | same | list
   const [batchOpen, setBatchOpen] = useState(false); // reveals the multi-entry mode switcher
@@ -4695,6 +4951,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   const [dates, setDates] = useState(() => presetDate ? [presetDate] : [isoOfDate(today)]);
   const [cat, setCat] = useState(null);
   const [shop, setShop] = useState(null);
+  const [place, setPlace] = useState(null); // the branch you picked: { shop, branch, place_id }. Counts only while that shop is chosen.
   const [etype, setEtype] = useState("normal");
   const [etags, setEtags] = useState([]);
   const [rows, setRows] = useState([]);
@@ -4779,6 +5036,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   const curAmountStr = isMulti ? (aRow ? aRow.amount : "") : amount;
   const curCat = isDiff ? (aRow ? aRow.cat : null) : cat;
   const curShop = isDiff ? (aRow ? aRow.shop : null) : shop;
+  const curPlace = isDiff ? (aRow ? aRow.place : null) : place;
   const curType = isDiff ? (aRow ? aRow.type : "normal") : etype;
   const curTags = isDiff ? (aRow ? aRow.tags : []) : etags;
 
@@ -4807,7 +5065,17 @@ function AddEntryView({ recentEntries, allExpenses }) {
     if (isMulti) { if (activeIdx < 0) return; setRows((rs) => rs.map((r, i) => (i === activeIdx ? { ...r, amount: apply(r.amount) } : r))); } else setAmount((a) => apply(a));
   };
   const setCurCat = (name) => { if (isDiff) updRow({ cat: name, shop: null }); else { setCat(name); setShop(null); } };
-  const setCurShop = (name) => { if (isDiff) updRow({ shop: name }); else setShop(name); };
+  const setCurShop = (name, branch = null) => { if (isDiff) updRow({ shop: name, place: branch }); else { setShop(name); setPlace(branch); } };
+  // Branches you already have, for the shop you chose, and matches while you type a new one.
+  const places = usePlaces(allExpenses);
+  const placeCols = (name, p) => (p && p.shop === name && p.branch ? { place_name: p.branch, place_id: p.place_id || null } : {});
+  const pickPlace = (g) => {
+    const listed = shops.filter((s) => captureText(s.name) === captureText(g.shop)), c = (listed.find((s) => s.category === curCat) || listed[0] || {}).category || curCat || g.category, branch = g.branch ? { shop: g.shop, branch: g.branch, place_id: g.pids[0] || null } : null;
+    if (isDiff) updRow({ cat: c, shop: g.shop, place: branch }); else { setCat(c); setShop(g.shop); setPlace(branch); }
+    vibrate(8); setNewShop({ name: "", fav: false }); setNewShopOpen(false); setShopSheetOpen(false);
+  };
+  const shopBranches = useMemo(() => (curShop ? places.groups.filter((g) => g.region === CUR.code && g.branch && captureText(g.shop) === captureText(curShop)).map((g) => ({ ...g, d: pos && g.pos ? distanceMeters(pos, g.pos) : null }))
+    .sort((a, b) => (a.d == null ? 1e9 : a.d) - (b.d == null ? 1e9 : b.d) || b.count - a.count).slice(0, 8) : []), [places, curShop, pos]);
   const setCurType = (t) => { if (isDiff) updRow({ type: t }); else setEtype(t); };
   const setCurTags = (list) => { if (isDiff) updRow({ tags: list }); else setEtags(list); };
   const pickCat = (c) => { setCurCat(c.name); setNewCatOpen(false); setNewShopOpen(false); setCatSheetOpen(false); setFarOpen(false); setShopSheetOpen(true); };
@@ -4843,7 +5111,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
     vibrate(10);
     const d = dates[0] || isoOfDate(today);
     const hasAny = amount || cat || shop;
-    const first = { ...blankRow(d), cat, shop, amount, type: etype, tags: etags || [] };
+    const first = { ...blankRow(d), cat, shop, place, amount, type: etype, tags: etags || [] };
     const next = hasAny ? [first, blankRow(d)] : [blankRow(d), blankRow(d)];
     setCalOpen(false); setNewCatOpen(false); setNewShopOpen(false); setCatSheetOpen(false); setShopSheetOpen(false); setPadOpen(false); setDupDialog(null);
     setMode("list"); setBatchOpen(true);
@@ -4884,7 +5152,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   };
   const save = () => {
     if (!valid || saving) return;
-    const record = { date: dates[0], category: cat, shop, amount: amt, notes: "", expense_type: etype, tags: (etags || []).join(",") };
+    const record = { date: dates[0], category: cat, shop, ...placeCols(shop, place), amount: amt, notes: "", expense_type: etype, tags: (etags || []).join(",") };
     const existing = findDuplicate(record.date, record.shop, record.amount);
     if (existing) { setDupDialog({ multi: false, queue: [{ record, existing }], idx: 0, kept: [], view: false }); return; }
     commitQuick([record]);
@@ -4893,7 +5161,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   const rowShopOf = (r) => (isSame ? shop : r.shop);
   const isRowFilled = (r) => rowCatOf(r) && rowShopOf(r) && Number(r.amount) > 0;
   const rowDup = (r) => (isRowFilled(r) ? findDuplicate(r.date, rowShopOf(r), Number(r.amount)) : null);
-  const buildRecord = (r) => ({ date: r.date, category: rowCatOf(r), shop: rowShopOf(r), amount: Number(r.amount), notes: "", expense_type: isSame ? etype : (r.type || "normal"), tags: ((isSame ? etags : r.tags) || []).join(",") });
+  const buildRecord = (r) => ({ date: r.date, category: rowCatOf(r), shop: rowShopOf(r), ...placeCols(rowShopOf(r), isSame ? place : r.place), amount: Number(r.amount), notes: "", expense_type: isSame ? etype : (r.type || "normal"), tags: ((isSame ? etags : r.tags) || []).join(",") });
   const filledEntries = rows.map((r, i) => ({ r, i })).filter(({ r }) => isRowFilled(r));
   const flaggedCount = filledEntries.filter(({ r }) => rowDup(r)).length;
   const rowsTotal = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
@@ -4967,7 +5235,9 @@ function AddEntryView({ recentEntries, allExpenses }) {
   };
   const repeat = (e) => {
     vibrate(10);
-    if (isDiff) updRow({ cat: e.category, shop: e.shop, amount: String(e.amount), type: e.expense_type || "normal" });
+    const p = e.place_name ? { shop: e.shop, branch: e.place_name, place_id: e.place_id || null } : null;
+    if (!isDiff) setPlace(p);
+    if (isDiff) updRow({ cat: e.category, shop: e.shop, place: p, amount: String(e.amount), type: e.expense_type || "normal" });
     else if (isSame) { setCat(e.category); setShop(e.shop); updRow({ amount: String(e.amount) }); }
     else { setCat(e.category); setShop(e.shop); setAmount(String(e.amount)); setEtype(e.expense_type || "normal"); }
   };
@@ -4986,7 +5256,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
   const ctaStyle = (en) => ({ width: "100%", height: 54, borderRadius: 15, border: "none", fontFamily: "inherit", fontSize: 16, fontWeight: 700, cursor: en && !saving ? "pointer" : "not-allowed", transition: "all .2s", background: saved ? theme.success : en ? `linear-gradient(135deg, ${accent}, ${theme.accent})` : C.input, boxShadow: en && !saved ? `0 8px 24px ${accent}44` : "none", color: en || saved ? "#fff" : C.dim, opacity: saving ? 0.7 : 1 });
 
   // ── compact entry chips — the grid lives in the bottom sheets below ──
-  const catChipsRow = (
+  const catChipsRow = (<>
     <div style={{ display: "flex", gap: 8 }}>
       <button onClick={() => { setShopSheetOpen(false); setCatSheetOpen(true); }} style={{ ...chip(!!curCat, accent), flex: 1, justifyContent: "center", minWidth: 0 }}>
         <span style={{ fontSize: 15 }}>{catObj ? catObj.icon : "📂"}</span>
@@ -4997,7 +5267,11 @@ function AddEntryView({ recentEntries, allExpenses }) {
         <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{curShop || "Shop"}</span>
       </button>
     </div>
-  );
+    {curShop && shopBranches.length > 0 && <div data-place="hand-branches" style={{ display: "flex", gap: 6, alignItems: "center", overflowX: "auto", scrollbarWidth: "none", marginTop: 8 }}>
+      <span style={{ fontSize: 11.5, color: C.dim, flexShrink: 0 }}>Branch</span>
+      {shopBranches.map((g) => { const on = !!curPlace && curPlace.shop === curShop && captureText(curPlace.branch) === captureText(g.branch); return <button key={g.id} aria-pressed={on} onClick={() => { vibrate(8); setCurShop(curShop, on ? null : { shop: curShop, branch: g.branch, place_id: g.pids[0] || null }); }} style={{ ...chip(on, accent), padding: "7px 11px", fontSize: 12.5 }}>{g.branch}{g.d != null && g.d < 5000 && <span style={{ fontSize: 10.5, opacity: 0.7 }}>{fmtDist(g.d)}</span>}</button>; })}
+    </div>}
+  </>);
 
   const typeRow = (
     <div style={{ display: "flex", gap: 8 }}>
@@ -5115,6 +5389,7 @@ function AddEntryView({ recentEntries, allExpenses }) {
       {newShopOpen && (
         <div className="cm-slide-in" style={creatorCard}>
           <input autoFocus enterKeyHint="done" value={newShop.name} onChange={(e) => setNewShop((s) => ({ ...s, name: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && newShop.name.trim()) { e.preventDefault(); addShop(); } }} placeholder={`New shop in ${curCat}`} style={fieldInput} />
+          <div style={{ marginTop: 10 }}><PlaceHint places={places} q={{ region: CUR.code, shop: newShop.name, branch: "" }} here={pos} onUse={pickPlace} /></div>
           <label style={{ display: "flex", alignItems: "center", gap: 9, margin: "13px 2px 15px", fontSize: 13.5, color: C.muted, cursor: "pointer" }}>
             <input type="checkbox" checked={newShop.fav} onChange={(e) => setNewShop((s) => ({ ...s, fav: e.target.checked }))} style={{ width: 17, height: 17, accentColor: accent }} />
             ⭐ Mark as favorite (shows first)
@@ -8236,6 +8511,7 @@ function useCaptureEntry(allExpenses, catalogue, onSaved) {
   const { insertExpense, modals } = useExpenseMutations({ onChange: fetchData });
   const [form, setForm] = useState(null);
   const [infer, setInfer] = useState(null);
+  const places = usePlaces(allExpenses);
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -8247,7 +8523,7 @@ function useCaptureEntry(allExpenses, catalogue, onSaved) {
     console.log(`[capture] cascade step ${inf.step} (${CASCADE_LABELS[inf.step]})`, { shop: name, ...inf });
     setInfer(inf); setSaved(false);
     // The outlet's own coordinates ride along so a confirmed pick can join the branch list.
-    setForm({ ...place, category: inf.category, amount: "", date: ymdToday(), notes: "", lat: candidate.lat, lng: candidate.lng });
+    setForm({ ...place, category: inf.category, amount: "", date: ymdToday(), notes: "", lat: candidate.lat, lng: candidate.lng, address: candidate.address || "" });
   };
   const reset = () => { setSaved(false); setForm(null); };
   const cancel = () => { setForm(null); setInfer(null); };
@@ -8263,13 +8539,14 @@ function useCaptureEntry(allExpenses, catalogue, onSaved) {
       // A shop you picked with a branch and a location becomes a saved outlet (your pick is the yes).
       if (res.ok && (form.place_name || "").trim() && captureCoordinates(branchPos(form)))
         saveBranch({ region: currency, shop: form.shop.trim(), branch: form.place_name.trim(), place_id: form.place_id || null, lat: form.lat, lng: form.lng, source: "capture" });
+      if (res.ok) rememberPlaceAddress(form.place_id, form.address);
       if (res.ok) { setSaved(true); setForm(null); setInfer(null); if (onSaved) onSaved(); }
       return !!res.ok;
     } finally { savingRef.current = false; setSaving(false); }
   };
   const amtNum = form ? Number(form.amount) : NaN;
   const canConfirm = !saving && form && Number.isInteger(amtNum) && amtNum > 0 && amtNum <= 2147483647 && form.shop.trim() && form.category && form.date;
-  return { form, setForm, infer, saved, saving, canConfirm, startForm, reset, cancel, confirm, modals, ui: { theme, inputStyle, labelStyle, categories } };
+  return { form, setForm, infer, saved, saving, canConfirm, startForm, reset, cancel, confirm, modals, places, region: currency, ui: { theme, inputStyle, labelStyle, categories } };
 }
 function captureEntryForm({ entry, onDone }) {
   const { theme, inputStyle, labelStyle, categories } = entry.ui;
@@ -8286,9 +8563,11 @@ function captureEntryForm({ entry, onDone }) {
       {stepBadge}
     </div>
     <label style={labelStyle}>Shop</label>
-    <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null, lat: null, lng: null })} style={{ ...inputStyle, marginBottom: 8 }}/>
+    <input value={form.shop} onChange={(e) => setForm({ ...form, shop: e.target.value, place_name: "", place_id: null, lat: null, lng: null, address: "" })} style={{ ...inputStyle, marginBottom: 8 }}/>
     <label style={labelStyle}>Place / branch (optional)</label>
     <input aria-label="Place / branch" value={form.place_name || ""} onChange={(e) => setForm({ ...form, place_name: e.target.value, place_id: null })} placeholder="e.g. Ageo Station East Exit" style={{ ...inputStyle, marginBottom: 8 }}/>
+    {entry.places && <PlaceHint places={entry.places} q={{ region: entry.region, shop: form.shop, branch: form.place_name, place_id: form.place_id, address: form.address, lat: form.lat, lng: form.lng }}
+      onUse={(g) => setForm({ ...form, shop: g.shop, place_name: g.branch, place_id: form.place_id || g.pids[0] || null, category: form.category || g.category || "", ...(captureCoordinates(branchPos(form)) || !g.pos ? {} : g.pos) })} />}
     <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 10 }}>Confirm the place for this purchase. If it is missing, you can enter it here.</div>
     <div style={{ padding: 10, borderRadius: 8, background: theme.inputBg, color: theme.text, overflowWrap: "anywhere", marginBottom: 12 }}>📍 {expenseShopLabel(form)}</div>
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
@@ -8666,6 +8945,101 @@ function YourGroups({ rows, classOf, st, save, catNames, S }) {
     </div>
   );
 }
+// ── ONE SHOP, ONE BRANCH (step 5) · review list and chains ──
+const PLACE_TAG = { "Find near me": "#6ee7b7", Stop: "#f9a8d4", "Your entries": "#fcd34d", "Shop list": "#a5b4fc" };
+const PLACE_EV = { ok: ["✓", "#6ee7b7"], mid: ["–", "#fcd34d"], no: ["✗", "#fca5a5"] };
+function PlaceTags({ src }) {
+  return <div>{src.map((t) => <span key={t} style={{ display: "inline-block", fontSize: 10, borderRadius: 999, padding: "2px 7px", margin: "3px 4px 0 0", color: PLACE_TAG[t], background: PLACE_TAG[t] + "22" }}>{t}</span>)}</div>;
+}
+function SameShopReview({ places, save, S }) {
+  const { theme } = useTheme();
+  const { review, apart } = useMemo(() => placePairs(places), [places]);
+  const [keep, setKeep] = useState({});
+  const [later, setLater] = useState([]);
+  const [all, setAll] = useState(false);
+  const [open, setOpen] = useState("");
+  const m = places.matches, list = [...review.filter((p) => !later.includes(p.id)), ...review.filter((p) => later.includes(p.id))], shown = all ? list : list.slice(0, 4);
+  const answers = [...m.same.map((x, i) => ({ k: "s" + i, i, kind: "same", a: x.a, b: x.b })), ...m.diff.map((x, i) => ({ k: "d" + i, i, kind: "diff", a: x[0], b: x[1] }))];
+  const nameOf = (k) => { const l = places.leaves.get(k); return l ? placeLabel(l.shop, l.branch) : placeLabel(k.split("|")[1] || "", k.split("|")[2] || ""); };
+  const small = { ...S.btn(false), minHeight: 38, padding: "7px 10px", fontSize: 12 };
+  const side = (p, g, on) => (
+    <button key={g.id} type="button" aria-pressed={on} aria-label={"Keep the name " + g.label} onClick={() => setKeep({ ...keep, [p.id]: g.id })} style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", textAlign: "left", fontFamily: "inherit", cursor: "pointer", background: theme.inputBg, border: "none", boxShadow: `inset 0 0 0 1px ${on ? theme.primary : "transparent"}`, borderRadius: 10, padding: 9, color: theme.text, fontSize: 12, minWidth: 0 }}>
+      <b style={{ display: "block", color: "#fff", fontSize: 13, overflowWrap: "anywhere" }}>{g.label}</b>
+      {g.count ? `${patN(g.count, "entry", "entries")} · ${fmt(Math.round(g.amount))}` : "No entries yet"}
+      {!g.bare && <div style={{ fontSize: 11, color: theme.textMuted, overflowWrap: "anywhere" }}>{g.addr || "No address saved"}</div>}
+      <PlaceTags src={g.src} />
+      <div style={{ fontSize: 10.5, marginTop: 5, color: on ? "#93c5fd" : theme.textDim }}>{on ? "● Keep this name" : "○ Keep this name"}</div>
+    </button>
+  );
+  return (
+    <div style={S.card} data-place="review">
+      <div style={S.h2}>Same shop under two names? {review.length > 0 && <span style={{ background: theme.warning, color: "#1a1000", borderRadius: 999, padding: "1px 7px", fontSize: 11, fontWeight: 800 }}>{review.length}</span>}</div>
+      <div style={S.sub}>{review.length ? "Possible matches for you to check, from all your entries. Nothing is joined until you say so, and no entry or amount ever changes." : "Nothing to check right now. Possible matches appear here by themselves."}</div>
+      {shown.map((p) => {
+        const k = keep[p.id] || (p.a.main.branch || !p.b.main.branch ? p.a.id : p.b.id), kept = k === p.b.id ? p.b : p.a;
+        return <div key={p.id} data-place-pair={p.a.label + " / " + p.b.label} style={{ borderTop: `1px solid ${theme.cardBorder}`, padding: "12px 0", opacity: later.includes(p.id) ? 0.6 : 1 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 8 }}>{side(p, p.a, kept === p.a)}{side(p, p.b, kept === p.b)}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 8px", fontSize: 12, margin: "8px 0" }}>{p.ev.map(([e, t]) => <React.Fragment key={t}><span style={{ color: PLACE_EV[e][1] }}>{PLACE_EV[e][0]}</span><span style={{ color: theme.text }}>{t}</span></React.Fragment>)}</div>
+          <div style={{ fontSize: 12, color: "#fff" }}>{p.verdict}</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+            <button style={{ ...small, background: theme.primary, border: "none" }} onClick={() => save(placeSame(m, p.a.id, p.b.id, kept.id), `Kept as one: ${kept.label}. Old entries keep their names.`)}>Same shop, keep as one</button>
+            <button style={small} onClick={() => save(placeDiff(m, p.a.id, p.b.id), "Kept as two different shops.")}>Different shops</button>
+            {!later.includes(p.id) && list.length > 1 && <button style={S.link} onClick={() => setLater([...later, p.id])}>Later</button>}
+          </div>
+        </div>;
+      })}
+      {list.length > 4 && <button style={S.link} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${list.length}`}</button>}
+      <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
+        {apart.length > 0 && <button style={S.link} aria-expanded={open === "apart"} onClick={() => setOpen(open === "apart" ? "" : "apart")}>Close together, kept apart ({apart.length})</button>}
+        {answers.length > 0 && <button style={S.link} aria-expanded={open === "answers"} onClick={() => setOpen(open === "answers" ? "" : "answers")}>Your answers ({answers.length})</button>}
+      </div>
+      {open === "apart" && apart.slice(0, 30).map((p) => <div key={p.id} style={{ borderTop: `1px solid ${theme.cardBorder}`, padding: "8px 0", fontSize: 12, color: theme.text }}><b style={{ color: "#fff" }}>{p.a.label}</b> and <b style={{ color: "#fff" }}>{p.b.label}</b><div style={{ fontSize: 11, color: theme.textMuted }}>{p.d !== Infinity ? `${Math.round(p.d)} m apart, but ` : ""}different Google places. Nothing to do.</div></div>)}
+      {open === "answers" && answers.map((x) => <div key={x.k} data-place-answer={x.kind} style={{ display: "flex", alignItems: "center", gap: 8, borderTop: `1px solid ${theme.cardBorder}`, padding: "8px 0", fontSize: 12, color: theme.text }}>
+        <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{nameOf(x.a)} <b style={{ color: x.kind === "same" ? "#6ee7b7" : "#fca5a5" }}>{x.kind === "same" ? "is the same as" : "is not"}</b> {nameOf(x.b)}</span>
+        <button style={small} onClick={() => save({ ...m, [x.kind]: m[x.kind].filter((_, i) => i !== x.i) }, "Took that answer back.")}>Take back</button>
+      </div>)}
+    </div>
+  );
+}
+function ChainsAndBranches({ places, noGroup, S }) {
+  const { theme } = useTheme();
+  const chains = useMemo(() => placeChains(places), [places]);
+  const [show, setShow] = useState(false);
+  const [open, setOpen] = useState("");
+  const [all, setAll] = useState(false);
+  const [find, setFind] = useState("");
+  const lc = captureText(find), hits = lc ? chains.filter((c) => captureText(c.name).includes(lc) || c.places.some((g) => [g.label, ...g.also].some((n) => captureText(n).includes(lc)))) : chains, shown = all || lc ? hits.slice(0, 200) : hits.slice(0, 8);
+  const fresh = useMemo(() => new Set(places.groups.filter(noGroup).map((g) => g.id)), [places, noGroup]);
+  const isNew = <span style={{ fontSize: 10, fontWeight: 800, color: "#1a1000", background: "#7dd3fc", borderRadius: 5, padding: "1px 5px", marginLeft: 6 }}>No group yet</span>;
+  return (
+    <div style={S.card} data-place="chains">
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}><div style={S.h2}>Chains and branches</div><button style={{ ...S.btn(false), minHeight: 36, padding: "6px 12px" }} aria-expanded={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button></div>
+      <div style={{ ...S.sub, marginBottom: show ? 10 : 0 }}>Every shop and branch from all your entries, and where each came from. An address shows only if one was saved.</div>
+      {show && <>
+        {chains.length > 8 && <input style={{ ...S.input, width: "100%", boxSizing: "border-box", marginBottom: 6 }} placeholder="Find a shop" aria-label="Find a shop or branch" value={find} onChange={(e) => setFind(e.target.value)} />}
+        {shown.map((c) => { const on = open === c.key; return <div key={c.key} data-place-chain={c.name} style={{ borderTop: `1px solid ${theme.cardBorder}` }}>
+          <button aria-expanded={on} onClick={() => setOpen(on ? "" : c.key)} style={{ width: "100%", display: "flex", gap: 10, alignItems: "center", background: "none", border: "none", padding: "10px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+            <span style={{ flex: 1, minWidth: 0 }}><span style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", overflowWrap: "anywhere" }}>{c.name}</span>{c.places.some((g) => fresh.has(g.id)) && isNew}<span style={{ display: "block", fontSize: 11, color: theme.textMuted }}>{c.branches ? patN(c.branches, "branch", "branches") : "No branch saved"} · {patN(c.count, "entry", "entries")}</span></span>
+            <span style={{ fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>{fmt(Math.round(c.amount))}</span><span style={{ color: theme.textMuted }}>{on ? "▴" : "▾"}</span>
+          </button>
+          {on && c.places.map((g) => <div key={g.id} data-place-branch={g.label} style={{ display: "flex", gap: 10, padding: "8px 0 8px 10px", borderTop: `1px solid ${theme.cardBorder}` }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "#fff", overflowWrap: "anywhere" }}>{g.bare ? "No branch saved" : g.branch || g.label}{fresh.has(g.id) && isNew}</div>
+              {!g.bare && <div style={{ fontSize: 11, color: theme.textMuted, overflowWrap: "anywhere" }}>{g.addr || "No address saved"}{g.pos ? ` · ${g.pos.lat.toFixed(4)}, ${g.pos.lng.toFixed(4)}` : ""}</div>}
+              {g.leaves.some((l) => l.apart) && <div style={{ fontSize: 11, color: theme.warning }}>This name was saved at spots far apart. It may be more than one branch.</div>}
+              {g.also.length > 0 && <div style={{ fontSize: 11, color: theme.textMuted, overflowWrap: "anywhere" }}>Also saved as: {g.also.join(", ")}</div>}
+              <PlaceTags src={g.src} />
+              {fresh.has(g.id) && <div style={{ fontSize: 11, color: "#7dd3fc", marginTop: 3 }}>{g.count ? "Waiting in Needs classification" : "Goes to Needs classification with its first entry"}</div>}
+            </div>
+            <div style={{ textAlign: "right", fontSize: 13, fontWeight: 700, color: "#fff", whiteSpace: "nowrap" }}>{fmt(Math.round(g.amount))}<div style={{ fontSize: 11, fontWeight: 400, color: theme.textMuted }}>{g.count}</div></div>
+          </div>)}
+        </div>; })}
+        {!lc && chains.length > 8 && <button style={S.link} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${chains.length}`}</button>}
+        {lc && !hits.length && <div style={{ fontSize: 12, color: theme.textMuted }}>No shop with that name.</div>}
+      </>}
+    </div>
+  );
+}
 function PatternsView({ allExpenses }) {
   const { theme, getCatColor, categories, shops: shopList } = useTheme();
   const today = ymdToday();
@@ -8677,7 +9051,19 @@ function PatternsView({ allExpenses }) {
   const saveGroups = (next, msg) => { vibrate(10); const ok = setGroups(next); setSavedGroups(next); setUndo({ prev: st, msg: ok ? msg : msg + " This phone's storage is full, so it won't be remembered." }); };
   useEffect(() => { if (!undo) return; const t = setTimeout(() => setUndo(null), 8000); return () => clearTimeout(t); }, [undo]);
   const setPick = (ids) => { vibrate(10); const next = { ...st, pick: ids }; setGroups(next); setSavedGroups(next); };
-  const classOf = useMemo(() => { const f = groupClassifier(st, shopList || [], catNames), seen = new Map(); return (r) => { let c = seen.get(r); if (!c) { c = f(r); seen.set(r, c); } return c; }; }, [st, shopList, catNames]);
+  const places = usePlaces(allExpenses);
+  // A name you joined to a shop goes in that shop's group, unless you chose a group for the name itself.
+  const classOf = useMemo(() => {
+    const f = groupClassifier(st, shopList || [], catNames), seen = new Map();
+    const full = (r) => { const c = f(r); if (c.group || c.why !== "new") return c; const g = places.of(r); if (!g || captureText(g.chain) === captureText(r.shop)) return c; const k = f({ ...r, shop: g.chain }); return k.group || k.why !== "new" ? k : c; };
+    return (r) => { let c = seen.get(r); if (!c) { c = full(r); seen.set(r, c); } return c; };
+  }, [st, shopList, catNames, places]);
+  const noGroup = useMemo(() => { const f = groupClassifier(st, shopList || [], catNames), done = new Map();
+    allExpenses.forEach((r) => { const g = places.of(r); if (g && (r.date || "") >= ((done.get(g.id) || {}).date || "")) done.set(g.id, r); });
+    return (g) => { const r = done.get(g.id); return !(r ? classOf(r) : f({ region: g.region, shop: g.chain, category: "" })).group && (!!r || !g.bare); }; }, [st, shopList, catNames, places, allExpenses, classOf]);
+  const [by, setByRaw] = useState(getPatternBy); // chain | branch
+  const setBy = (v) => { setByRaw(v); setPatternBy(v); setOpenShop(null); };
+  const savePlaces = (next, msg) => { vibrate(10); const prev = places.matches, ok = setPlaceMatches(next); setUndo({ back: () => setPlaceMatches({ ...getPlaceMatches(), same: prev.same, diff: prev.diff }), msg: ok ? msg : "This phone's storage is full, so that wasn't saved." }); };
   const inside = useMemo(() => (st.pick.length ? groupsInside(st.groups, st.pick) : null), [st]);
   const [span, setSpanRaw] = useState(getPatternSpan);
   const setSpan = (s) => { setSpanRaw(s); setPatternSpan(s); };
@@ -8709,7 +9095,8 @@ function PatternsView({ allExpenses }) {
   const tripWeeks = useMemo(() => new Set(trips.flatMap((t) => { const out = []; for (let d = patDate(t.from); patYmd(d) <= t.to; d.setDate(d.getDate() + 1)) out.push(patWeekOf(patYmd(d))); return out; })), [trips]);
   const buckets = useMemo(() => (parts.length ? patternBuckets(counted, per, from, today, partOf, parts.map((_, i) => "s" + i)) : patternBuckets(counted, per, from, today)).map((b) => ({ ...b, trip: per === "week" && tripWeeks.has(b.key) })), [counted, per, from, today, tripWeeks, parts, classOf]);
   const days = useMemo(() => patternDays(counted, from, today, trips), [counted, from, today, trips]);
-  const shopsList = useMemo(() => patternShops(counted, from, today), [counted, from, today]);
+  const shopRows = useMemo(() => placeRows(counted, places, by), [counted, places, by]);
+  const shopsList = useMemo(() => patternShops(shopRows, from, today), [shopRows, from, today]);
   const cats = useMemo(() => {
     const m = {}; counted.forEach((r) => { const c = m[r.category] || (m[r.category] = { name: r.category, amount: 0, count: 0 }); c.amount += Number(r.amount) || 0; c.count += 1; });
     return Object.values(m).sort((a, b) => b.amount - a.amount);
@@ -8718,8 +9105,10 @@ function PatternsView({ allExpenses }) {
   const tripCost = (t) => rows.filter((r) => r.date >= t.from && r.date <= t.to && !patternWhy(r, leave)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
   const tripDays = (t) => Math.round((patDate(t.to) - patDate(t.from)) / 86400000) + 1;
 
-  const toggle = (kind, value) => { vibrate(10); setLeave((l) => ({ ...l, [kind]: l[kind].includes(value) ? l[kind].filter((x) => x !== value) : [...l[kind], value] })); };
-  const chipLabel = (c) => c.kind === "types" ? (c.value === "fixed" ? "Fixed entries" : c.value === "outlier" ? "Outliers" : (EXPENSE_TYPES[c.value]?.label || c.value))
+  const toggle = (kind, value) => { vibrate(10); setLeave((l) => ({ ...l, [kind]: (l[kind] || []).includes(value) ? l[kind].filter((x) => x !== value) : [...(l[kind] || []), value] })); };
+  const leaveShop = (label) => { vibrate(10); const x = placeLeave(places, by, label), add = (a, b) => [...new Set([...(a || []), ...b])]; if (!x.shops.length && !x.places.length) x.shops = [label];
+    setLeave((l) => ({ ...l, shops: add(l.shops, x.shops), ...(x.places.length || l.places ? { places: add(l.places, x.places) } : {}) })); };
+  const chipLabel = (c) => c.kind === "places" ? (() => { const l = places.leaves.get(c.value); return l ? placeLabel(l.shop, l.branch) + (l.bare ? " · no branch" : "") : "One branch"; })() : c.kind === "types" ? (c.value === "fixed" ? "Fixed entries" : c.value === "outlier" ? "Outliers" : (EXPENSE_TYPES[c.value]?.label || c.value))
     : c.kind === "ids" ? (c.sample ? `${c.sample.shop || c.sample.category} · ${patDayLabel(c.sample.date)}` : "One entry (not in this period)") : c.value;
   const sumOf = (f) => { const a = allRows.filter(f); return { amount: a.reduce((s, r) => s + (Number(r.amount) || 0), 0), count: a.length }; };
   const spanName = span === "all" ? "All time" : span === "3" ? "Last 3 months" : `Last ${span} months`;
@@ -8813,6 +9202,8 @@ function PatternsView({ allExpenses }) {
 
       <NeedsClassification needs={needs} st={st} save={saveGroups} S={S} />
       <YourGroups rows={allRows.filter((r) => !isLeft(r))} classOf={classOf} st={st} save={saveGroups} catNames={catNames} S={S} />
+      <SameShopReview places={places} save={savePlaces} S={S} />
+      <ChainsAndBranches places={places} noGroup={noGroup} S={S} />
 
       <div style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
@@ -8842,7 +9233,7 @@ function PatternsView({ allExpenses }) {
         <div style={sub}>Counted spending · tap a category to see its shops</div>
         {cats.length === 0 && <div style={{ fontSize: 12, color: theme.textMuted }}>Nothing counted in this period.</div>}
         {cats.map((c, i) => {
-          const open = openCat === c.name, cs = open ? shopsList.filter((s) => counted.some((r) => r.shop === s.shop && r.category === c.name)) : [];
+          const open = openCat === c.name, cs = open ? shopsList.filter((s) => shopRows.some((r) => r.shop === s.shop && r.category === c.name)) : [];
           return <div key={c.name} style={i ? { borderTop: `1px solid ${theme.cardBorder}` } : null}>
             <button onClick={() => setOpenCat(open ? null : c.name)} style={{ width: "100%", background: "none", border: "none", color: theme.text, padding: "9px 0", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13 }}><span>{c.name}</span><b style={{ color: "#fff" }}>{fmt(Math.round(c.amount))}</b></div>
@@ -8855,7 +9246,8 @@ function PatternsView({ allExpenses }) {
       </div>
 
       <div style={card}>
-        <div style={h2}>Shops you go to most</div>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}><div style={h2}>Shops you go to most</div>
+          <div style={{ ...segBox, flexWrap: "nowrap", flexShrink: 0 }} data-place="by"><button aria-pressed={by === "chain"} style={seg(by === "chain")} onClick={() => setBy("chain")}>Chain</button><button aria-pressed={by === "branch"} style={seg(by === "branch")} onClick={() => setBy("branch")}>Branch</button></div></div>
         <div style={sub}>How often you go, what a visit usually costs, and how it's changing · tap a shop for month by month</div>
         {shownShops.length === 0 && <div style={{ fontSize: 12, color: theme.textMuted }}>No shops in this period.</div>}
         {shownShops.map((s, i) => {
@@ -8875,7 +9267,7 @@ function PatternsView({ allExpenses }) {
               <PatBars data={s.series.map((m) => ({ label: patMonthLabel(m.month), v: m.amount }))} height={70} color={PAT_COL.g} />
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 4 }}>
                 <span style={{ fontSize: 11, color: theme.textMuted }}>{patN(s.visits, "visit", "visits")} in {spanName.toLowerCase()}</span>
-                <button style={{ ...btn(false), minHeight: 34, padding: "6px 10px", fontSize: 12 }} onClick={() => toggle("shops", s.shop)}>Leave this shop out</button>
+                <button style={{ ...btn(false), minHeight: 34, padding: "6px 10px", fontSize: 12 }} onClick={() => leaveShop(s.shop)}>{by === "branch" ? "Leave this branch out" : "Leave this shop out"}</button>
               </div>
             </div>}
           </div>;
@@ -8919,7 +9311,7 @@ function PatternsView({ allExpenses }) {
 
       {undo && <div role="status" data-grp="undo" style={{ position: "fixed", left: 12, right: 12, bottom: "calc(84px + env(safe-area-inset-bottom))", maxWidth: 520, margin: "0 auto", zIndex: 400, background: "#26263f", border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: "8px 8px 8px 14px", display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "#fff", boxShadow: "0 6px 20px rgba(0,0,0,.4)" }}>
         <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{undo.msg}</span>
-        <button style={{ ...S.link, padding: "8px 10px", fontWeight: 700 }} onClick={() => { const back = { ...undo.prev, pick: st.pick }; setGroups(back); setSavedGroups(back); setUndo(null); }}>Undo</button>
+        <button style={{ ...S.link, padding: "8px 10px", fontWeight: 700 }} onClick={() => { if (undo.back) { undo.back(); setUndo(null); return; } const back = { ...undo.prev, pick: st.pick }; setGroups(back); setSavedGroups(back); setUndo(null); }}>Undo</button>
         <button aria-label="Close message" style={{ ...S.link, color: theme.textMuted, padding: "8px 10px" }} onClick={() => setUndo(null)}>✕</button>
       </div>}
       {sheet && (
@@ -8966,7 +9358,9 @@ function OverviewTabs(props) {
 }
 function OverviewView({ filtered, totalSpend, monthlyAvg, dailyAvg, monthlyData, catData, topShops, allExpenses, scope = null, onShowAll = () => {} }) {
   const { theme, getCatIcon, getCatColor, categories, shops, tags } = useTheme();
-  const byBranch = useMemo(() => branchBreakdown(filtered), [filtered]);
+  const places = usePlaces(allExpenses);
+  // Names you joined as one branch are added together here. The entries keep the names they were saved with.
+  const byBranch = useMemo(() => branchBreakdown(filtered.map((r) => { const g = places.of(r); return g ? { ...r, shop: g.chain, place_name: g.branch } : r; })), [filtered, places]);
   const [timeRange, setTimeRange] = useState("monthly"); // monthly | weekly | daily | timeline (by filing time)
   const [span, setSpanRaw] = useState(getStoredGraphSpan); // recent | long | all — how far back the chart looks; remembered
   const setSpan = (s) => { setSpanRaw(s); setStoredGraphSpan(s); };
