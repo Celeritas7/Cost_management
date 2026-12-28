@@ -67,7 +67,7 @@ const theme = new Proxy({}, { get: () => '#888888' });
 Object.assign(context, {
   require: () => ({ jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'frag' }),
   useState(initial) { const i = cursor++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], v => state[i] = typeof v === 'function' ? v(state[i]) : v]; },
-  useMemo: fn => fn(), useTheme: () => ({ theme, shops: [{ id: 1, name: 'Hoshi Mart', category: 'Supermarket' }], categories: [{ name: 'Supermarket' }], currency: 'JPY', getCatIcon: () => '', getCatColor: () => '#888', inputStyle: {} }),
+  usePlaces: () => ({ groups: [], ofKey: () => null, of: () => null }), PlaceHint: () => null, placeLeafKey: () => '', rememberPlaceAddress() {}, useMemo: fn => fn(), useTheme: () => ({ theme, shops: [{ id: 1, name: 'Hoshi Mart', category: 'Supermarket' }], categories: [{ name: 'Supermarket' }], currency: 'JPY', getCatIcon: () => '', getCatColor: () => '#888', inputStyle: {} }),
   Modal: ({ children }) => ({ type: 'modal', props: { children } }), Icon: () => null, CUR: { symbol: '¥' }, fmt: n => '¥' + n,
   stopDayLabel: () => 'Today', hhmm: () => '18:40', stopMins: () => 16, stopCoords: () => '35.8, 139.5', nearestShopPin: () => null, stopMapUrl: () => '#',
   inferCategory: () => ({ category: 'Supermarket' }), confirm: () => false, setTimeout: () => 0,
