@@ -111,10 +111,18 @@ After approval, run only `018_home_cooked_lunches.sql` in the existing project's
 
 `017_order_lines.sql` — **applied** (2026-10-24). Creates `cost_management_order_lines`: one row per line of an online order (Amazon via Akatsuki), with what happened to it (`logged` with its `expense_id`, `paid_by_other` with an optional note, or `skip`). Akatsuki purges item names from its rows 30 days after an order is resolved, so this table is the long-term record. It sits behind the Requests tab's "Past online orders" list. Owner-scoped RLS, re-runnable. Had it been missing, lines would have waited on the device (`cm_order_lines_pending`) and pushed on the next save. Numbered 017 because 015/016 are reserved above.
 
-## 021 · branches (Dec 13, not applied yet)
+## 021 · branches (Dec 13, applied)
 
 `021_branches.sql` adds `cost_management_branches`: one row per shop outlet you
 confirmed (a pick in Find shops near me, or a branch picked or typed on a stop),
 with its coordinates and place id. Stops near a saved outlet are then named with
 that branch. Until it runs, the list stays on each device and nothing else changes.
+Paste it into Supabase → SQL Editor after review; it is additive and re-runnable.
+
+## 022 · Patterns settings (Dec 30, not applied yet)
+
+`022_view_settings.sql` adds `cost_management_view_settings`: one row per setting
+(`groups`, `trips`, `matches`, `leave`), so groups, saved views, trips, "same shop"
+answers and left-out choices are the same on every device. No expense data is stored
+in it. Until it runs, the settings stay on each device and nothing else changes.
 Paste it into Supabase → SQL Editor after review; it is additive and re-runnable.

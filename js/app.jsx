@@ -549,7 +549,7 @@ function applyGraphFilters(rows, f) {
 }
 
 // ── SPENDING PATTERNS (step 3) · views only: nothing here changes an expense ──
-// What you leave out of patterns, and your trips, are remembered on this device (like the graph filters).
+// What you leave out of patterns, and your trips, are remembered here and shared between your devices (022).
 const PATTERN_LEAVE_KEY = "cost_management_pattern_leave_out";
 const PATTERN_TRIPS_KEY = "cost_management_trips";
 const PATTERN_SPAN_KEY = "cost_management_pattern_span";
@@ -563,7 +563,10 @@ function getPatternLeaveOut() {
   } catch (e) {}
   return { types: [...DEFAULT_PATTERN_LEAVE.types], cats: [], shops: [], ids: [] };
 }
-function setPatternLeaveOut(v) { try { localStorage.setItem(PATTERN_LEAVE_KEY, JSON.stringify(v)); } catch (e) {} }
+// Tells the sharing code (migrations/022) that a setting changed here. "quiet" = it came from another device.
+const VIEW_CHANGE_EVT = "cm-view-changed";
+const viewChanged = (name, quiet) => { if (!quiet && typeof window !== "undefined" && window.dispatchEvent && typeof CustomEvent === "function") window.dispatchEvent(new CustomEvent(VIEW_CHANGE_EVT, { detail: name })); };
+function setPatternLeaveOut(v, quiet) { try { localStorage.setItem(PATTERN_LEAVE_KEY, JSON.stringify(v)); } catch (e) { return false; } viewChanged("leave", quiet); return true; }
 const PAT_YMD = /^\d{4}-\d{2}-\d{2}$/;
 function cleanTrip(t) {
   if (!t || !PAT_YMD.test(t.from || "") || !PAT_YMD.test(t.to || "")) return null;
@@ -573,7 +576,7 @@ function cleanTrip(t) {
 function getTrips() {
   try { const p = JSON.parse(localStorage.getItem(PATTERN_TRIPS_KEY) || "[]"); return Array.isArray(p) ? p.map(cleanTrip).filter(Boolean).sort((a, b) => b.from.localeCompare(a.from)) : []; } catch (e) { return []; }
 }
-function setTrips(list) { try { localStorage.setItem(PATTERN_TRIPS_KEY, JSON.stringify((list || []).map(cleanTrip).filter(Boolean))); } catch (e) {} }
+function setTrips(list, quiet) { try { localStorage.setItem(PATTERN_TRIPS_KEY, JSON.stringify((list || []).map(cleanTrip).filter(Boolean))); } catch (e) { return false; } viewChanged("trips", quiet); return true; }
 function getPatternSpan() { try { const s = localStorage.getItem(PATTERN_SPAN_KEY); return ["3", "6", "12", "all"].includes(s) ? s : "3"; } catch (e) { return "3"; } }
 function setPatternSpan(s) { try { localStorage.setItem(PATTERN_SPAN_KEY, s); } catch (e) {} }
 function getOverviewTab() { try { return localStorage.getItem(PATTERN_TAB_KEY) === "patterns" ? "patterns" : "totals"; } catch (e) { return "totals"; } }
@@ -674,7 +677,7 @@ function patternShops(rows, from, to) {
 }
 
 // ── YOUR OWN GROUPS (step 4) · analysis settings only, never written onto an expense ──
-// Kept on this device. groups: [{id,name,parent}] any depth. cats/shops/entries say what sits where:
+// Saved here first, then shared between your devices (022). groups: [{id,name,parent}] any depth. cats/shops/entries say what sits where:
 //   cats[category] = group id ("" = you removed its group); a category with no key has its own starting group.
 //   shops[region|shop] and entries[entry id] = group id, only ever set by you.
 const GROUPS_KEY = "cost_management_groups";
@@ -694,7 +697,7 @@ function cleanGroups(raw) {
     views: (Array.isArray(p.views) ? p.views : []).filter((v) => v && v.id && v.name).map((v) => ({ id: String(v.id), name: String(v.name).slice(0, 40), ids: strs(v.ids) })).filter((v) => v.ids.length) };
 }
 function getGroups() { try { return cleanGroups(JSON.parse(localStorage.getItem(GROUPS_KEY) || "null")); } catch (e) { return cleanGroups(null); } }
-function setGroups(st) { try { localStorage.setItem(GROUPS_KEY, JSON.stringify(st)); return true; } catch (e) { return false; } }
+function setGroups(st, quiet) { try { localStorage.setItem(GROUPS_KEY, JSON.stringify(st)); } catch (e) { return false; } viewChanged("groups", quiet); return true; }
 // Your saved groups plus a starting group for every category that hasn't got one.
 function groupsWithCategories(saved, catNames) {
   const names = [...new Set([...catNames, FARE_CATEGORY])].filter(Boolean), st = cleanGroups(saved), live = new Set(names.map(grpCatId));
@@ -791,7 +794,7 @@ function groupParts(groups, pick) {
 // A view only: every entry keeps the shop, branch and place it was saved with, and nothing is deleted.
 // Each different way a shop was saved is one "leaf" (region | shop | branch | Google place). Leaves join when
 // the shop and branch names are the same, or when YOU say so. Everything else is only listed for review.
-// Kept on this device: same = [{a,b,keep}], diff = [[a,b]], addr = { Google place: address it came with }.
+// Saved here first, then shared between your devices (022): same = [{a,b,keep}], diff = [[a,b]], addr = { Google place: address it came with }.
 const PLACES_KEY = "cost_management_shop_matches", PLACES_EVT = "cm-shop-matches-changed", PATTERN_BY_KEY = "cost_management_pattern_by";
 // Short names people type, used only to suggest a match. Never to merge.
 const PLACE_BRANDS = [["familymart", "famima", "ファミマ"], ["7-eleven", "セブン"], ["gyomu super", "業務スーパー", "業スー"]];
@@ -801,9 +804,10 @@ function cleanPlaceMatches(raw) {
     diff: (Array.isArray(p.diff) ? p.diff : []).filter((x) => Array.isArray(x) && str(x[0]) && str(x[1]) && x[0] !== x[1]).map((x) => [x[0], x[1]]), addr: grpObj(p.addr) };
 }
 function getPlaceMatches() { try { return cleanPlaceMatches(JSON.parse(localStorage.getItem(PLACES_KEY) || "null")); } catch (e) { return cleanPlaceMatches(null); } }
-function setPlaceMatches(m) {
+function setPlaceMatches(m, quiet) {
   let ok = true; try { localStorage.setItem(PLACES_KEY, JSON.stringify(m)); } catch (e) { ok = false; }
   if (typeof window !== "undefined" && window.dispatchEvent) window.dispatchEvent(new Event(PLACES_EVT));
+  if (ok) viewChanged("matches", quiet);
   return ok;
 }
 const placeSame = (m, a, b, keep) => ({ ...m, same: [...m.same, { a, b, keep }] });
@@ -1781,6 +1785,7 @@ function App({ session, onSignOut, reminderScope }) {
     return () => { dead = true; };
   }, [loading]);
   useEffect(() => { if (!loading) syncBranches(); }, [loading]);
+  useEffect(() => (loading ? undefined : startViewSync()), [loading]);
   const [backfillOpen, setBackfillOpen] = useState(false);
 
   // Dwell evaluator, independent of triggers: it reads the position the trigger
@@ -2735,6 +2740,137 @@ function useBranches() {
   useEffect(() => { const h = () => setList(getBranches()); window.addEventListener(BRANCHES_EVT, h); return () => window.removeEventListener(BRANCHES_EVT, h); }, []);
   return list;
 }
+// ── SHARED PATTERNS SETTINGS (migrations/022) · the same groups, trips and answers on every device ──
+// Each setting is saved here first, then merged item by item with the shared copy. "base" is the last copy both
+// sides agreed on: an item missing here but in base was removed here; one missing in base is new. So changes made
+// on two devices, even offline, are both kept. Only the same item changed on both sides is a clash: the later wins.
+// Which groups are picked right now, the period and Chain/Branch stay per device. No expense is read or written.
+const VIEW_SYNC_TABLE = "cost_management_view_settings", VIEW_SYNC_META = "cost_management_view_sync", VIEW_SYNCED_EVT = "cm-view-synced", VIEW_SYNC_STATE_EVT = "cm-view-sync-state";
+const viewStable = (v) => (Array.isArray(v) ? "[" + v.map(viewStable).join(",") + "]" : v && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + viewStable(v[k])).join(",") + "}" : JSON.stringify(v === undefined ? null : v));
+// A starting group you never changed is made again from its category on each device, so it isn't shared.
+const viewPlainGroup = (g) => g.id.startsWith("cat:") && !g.parent && g.name === g.id.slice(4, 44);
+const VIEW_SETTINGS = {
+  groups: { store: GROUPS_KEY, parts: { groups: "id", cats: "map", shops: "map", entries: "map", views: "id" }, empty: {},
+    read: () => { const { pick, ...st } = getGroups(); return { ...st, groups: st.groups.filter((g) => !viewPlainGroup(g)) }; },
+    write: (v) => {
+      const cur = getGroups(), groups = [...v.groups], has = (id) => groups.some((g) => g.id === id);
+      cur.groups.forEach((g) => { if (viewPlainGroup(g) && !has(g.id)) groups.push(g); });
+      v.groups.forEach((g) => { if (g.parent.startsWith("cat:") && !has(g.parent)) groups.push({ id: g.parent, name: g.parent.slice(4, 44), parent: "" }); });
+      return setGroups(cleanGroups({ ...v, groups, pick: cur.pick }), true);
+    } },
+  trips: { store: PATTERN_TRIPS_KEY, parts: { list: "id" }, empty: {}, read: () => ({ list: getTrips() }), write: (v) => setTrips(v.list, true) },
+  matches: { store: PLACES_KEY, parts: { same: "item", diff: "item", addr: "map" }, empty: {}, read: getPlaceMatches, write: (v) => setPlaceMatches(cleanPlaceMatches(v), true) },
+  leave: { store: PATTERN_LEAVE_KEY, parts: { types: "item", cats: "item", shops: "item", places: "item", ids: "item" }, empty: DEFAULT_PATTERN_LEAVE,
+    read: getPatternLeaveOut, write: (v) => { const { places, ...rest } = v; return setPatternLeaveOut(places.length ? v : rest, true); } },
+};
+const viewItems = (kind, v) => new Map(kind === "map" ? Object.entries(v && typeof v === "object" && !Array.isArray(v) ? v : {})
+  : (Array.isArray(v) ? v : []).filter((x) => x != null && (kind !== "id" || x.id)).map((x) => [kind === "id" ? String(x.id) : viewStable(x), x]));
+const viewShape = (parts, v) => Object.fromEntries(Object.entries(parts).map(([p, kind]) => { const m = viewItems(kind, v && v[p]); return [p, kind === "map" ? Object.fromEntries(m) : [...m.values()]]; }));
+// The same items, whatever their order.
+const viewSame = (parts, a, b) => Object.entries(parts).every(([p, kind]) => { const x = viewItems(kind, a && a[p]), y = viewItems(kind, b && b[p]); return x.size === y.size && [...x].every(([k, v]) => y.has(k) && viewStable(v) === viewStable(y.get(k))); });
+// mine / theirs against base. The shared order comes first, then what is new here.
+function viewMerge(parts, base, mine, theirs, mineLater) {
+  return Object.fromEntries(Object.entries(parts).map(([p, kind]) => {
+    const b = viewItems(kind, base && base[p]), m = viewItems(kind, mine && mine[p]), t = viewItems(kind, theirs && theirs[p]), out = new Map();
+    const s = (x, k) => (x.has(k) ? viewStable(x.get(k)) : "");
+    [...new Set([...t.keys(), ...m.keys()])].forEach((k) => {
+      const from = s(m, k) === s(t, k) || s(m, k) === s(b, k) ? t : s(t, k) === s(b, k) ? m : !b.has(k) || (m.has(k) && t.has(k)) ? (mineLater ? m : t) : m.has(k) ? m : t;
+      if (from.has(k)) out.set(k, from.get(k));
+    });
+    return [p, kind === "map" ? Object.fromEntries(out) : [...out.values()]];
+  }));
+}
+function getViewSyncMeta() { try { const m = JSON.parse(localStorage.getItem(VIEW_SYNC_META) || "null") || {}; return { uid: String(m.uid || ""), base: m.base && typeof m.base === "object" ? m.base : {}, at: m.at && typeof m.at === "object" ? m.at : {} }; } catch (e) { return { uid: "", base: {}, at: {} }; } }
+function setViewSyncMeta(m) { try { localStorage.setItem(VIEW_SYNC_META, JSON.stringify(m)); return true; } catch (e) { return false; } }
+const viewReadable = (name) => { try { const s = localStorage.getItem(VIEW_SETTINGS[name].store); return s != null && !!JSON.parse(s); } catch (e) { return false; } };
+const viewNow = (name) => viewShape(VIEW_SETTINGS[name].parts, VIEW_SETTINGS[name].read());
+let viewSyncState = "", viewSyncBusy = null, viewSyncAgain = false, viewSyncTimer = null, viewSyncLast = 0;
+const setViewSyncState = (s) => { if (s === viewSyncState) return; viewSyncState = s; window.dispatchEvent(new Event(VIEW_SYNC_STATE_EVT)); };
+const syncViewSoon = (ms = 1500) => { clearTimeout(viewSyncTimer); viewSyncTimer = setTimeout(() => { syncViewSettings(); }, ms); };
+// A setting changed on this device: note when (it decides a clash), and share it a moment later.
+function noteViewChange(name) {
+  const m = getViewSyncMeta(); if (viewReadable(name) && viewSame(VIEW_SETTINGS[name].parts, viewNow(name), m.base[name] || VIEW_SETTINGS[name].empty)) return;
+  setViewSyncMeta({ ...m, at: { ...m.at, [name]: Date.now() } }); syncViewSoon();
+}
+// One setting: merge, save the shared copy if this device adds something, then take the result here.
+// Throws the server's error.
+async function syncViewSetting(name, first) {
+  const S = VIEW_SETTINGS[name]; let row = first;
+  for (let tries = 0; tries < 4; tries++) {
+    const meta = getViewSyncMeta(), mine = viewNow(name), at = Number(meta.at[name]) || 0;
+    // A lost or damaged copy here is not "you removed everything": without a base nothing counts as removed.
+    const base = viewReadable(name) && meta.base[name] ? meta.base[name] : S.empty, start = viewReadable(name) ? mine : viewShape(S.parts, S.empty);
+    const theirs = row ? viewShape(S.parts, row.value) : viewShape(S.parts, base);
+    const merged = viewMerge(S.parts, base, start, theirs, at > (row ? Date.parse(row.updated_at) || 0 : 0));
+    if (!viewSame(S.parts, merged, row ? theirs : S.empty)) {
+      const next = { value: merged, updated_at: new Date(at || Date.now()).toISOString() }, t = supabase.from(VIEW_SYNC_TABLE);
+      const r = row ? await t.update({ ...next, rev: row.rev + 1 }).eq("key", name).eq("rev", row.rev).select("key") : await t.insert({ ...next, key: name, rev: 1 }).select("key");
+      if (r.error && r.error.code !== "23505") throw r.error;
+      if (r.error || !(r.data || []).length) { // another device saved in between: read it and merge again
+        const again = await supabase.from(VIEW_SYNC_TABLE).select("key,value,rev,updated_at").eq("key", name);
+        if (again.error) throw again.error; row = (again.data || [])[0] || null; continue;
+      }
+    }
+    // Anything you changed here while that was being saved is kept, and shared next.
+    const cur = viewReadable(name) ? viewNow(name) : start, next = viewMerge(S.parts, start, cur, merged, true), changed = !viewSame(S.parts, next, viewNow(name));
+    // If this phone can't store it, keep the old base. Otherwise the missing items would look removed next time.
+    if (changed && S.write(next) === false) throw new Error("storage");
+    const m = getViewSyncMeta(); setViewSyncMeta({ ...m, base: { ...m.base, [name]: merged } });
+    if (!viewSame(S.parts, next, merged)) viewSyncAgain = true;
+    // Refresh the screen at once, so the next tap builds on what just arrived.
+    if (changed) window.dispatchEvent(new Event(VIEW_SYNCED_EVT));
+    return;
+  }
+  viewSyncAgain = true;
+}
+function syncViewSettings() {
+  if (viewSyncState === "off") return Promise.resolve();
+  if (viewSyncBusy) { viewSyncAgain = true; return viewSyncBusy; }
+  if (!navigator.onLine) { setViewSyncState("offline"); return Promise.resolve(); }
+  viewSyncAgain = false; viewSyncLast = Date.now();
+  viewSyncBusy = (async () => {
+    try {
+      const { data: s } = await supabase.auth.getSession(), uid = s && s.session && s.session.user && s.session.user.id;
+      if (!uid) return;
+      const meta = getViewSyncMeta();
+      if (meta.uid && meta.uid !== uid) { setViewSyncState("other"); return; } // never mix two people's settings
+      const res = await supabase.from(VIEW_SYNC_TABLE).select("key,value,rev,updated_at");
+      if (res.error) throw res.error;
+      if (!meta.uid) setViewSyncMeta({ ...getViewSyncMeta(), uid });
+      for (const name of Object.keys(VIEW_SETTINGS)) await syncViewSetting(name, (res.data || []).find((r) => r.key === name) || null);
+      setViewSyncState("on");
+    } catch (e) {
+      if (missingTable(e && e.message)) { console.warn("Patterns settings stay on this device — run migrations/022_view_settings.sql"); setViewSyncState("off"); }
+      else { console.warn("[patterns] sharing settings failed", e && e.message); setViewSyncState(navigator.onLine ? "error" : "offline"); }
+    } finally {
+      viewSyncBusy = null;
+      if (viewSyncAgain && viewSyncState === "on") syncViewSoon();
+    }
+  })();
+  return viewSyncBusy;
+}
+// On opening, on coming back to Cost (at most once a minute) and when the connection returns. No timer runs in between.
+function startViewSync() {
+  const change = (e) => noteViewChange(e.detail), online = () => syncViewSoon(500), back = () => { if (document.visibilityState === "visible" && Date.now() - viewSyncLast > 60000) syncViewSoon(500); };
+  window.addEventListener(VIEW_CHANGE_EVT, change); window.addEventListener("online", online); document.addEventListener("visibilitychange", back);
+  syncViewSettings();
+  return () => { clearTimeout(viewSyncTimer); window.removeEventListener(VIEW_CHANGE_EVT, change); window.removeEventListener("online", online); document.removeEventListener("visibilitychange", back); };
+}
+const VIEW_SYNC_TEXT = {
+  on: "Your groups, saved views, trips and answers are the same on every device you sign in to.",
+  off: "Your groups, saved views, trips and answers are kept on this device for now. They aren't shared with your other devices yet.",
+  offline: "You're offline. Your changes are saved on this device and will be shared when you're back online.",
+  error: "Your changes are saved on this device, but couldn't be shared just now. Cost will try again.",
+  other: "The groups and answers on this device were made with another sign-in, so they aren't shared.",
+};
+function ViewSyncNote() {
+  const { theme } = useTheme();
+  const [s, setS] = useState(viewSyncState);
+  useEffect(() => { const h = () => setS(viewSyncState); h(); window.addEventListener(VIEW_SYNC_STATE_EVT, h); return () => window.removeEventListener(VIEW_SYNC_STATE_EVT, h); }, []);
+  return VIEW_SYNC_TEXT[s] ? <div data-view-sync={s} role="status" style={{ fontSize: 11.5, color: s === "error" || s === "other" ? theme.warning : theme.textMuted, margin: "0 2px 10px" }}>{VIEW_SYNC_TEXT[s]}</div> : null;
+}
+// ── END SHARED PATTERNS SETTINGS
+
 // Past entries logged from a stop with only the shop name. A stop is tied to ONE entry only when
 // the day, the shop (when the stop knows it) and the log time (within 10 min) all agree; then a
 // saved branch of that shop within reach of the stop is offered. Several branches → you choose.
@@ -8892,7 +9028,7 @@ function YourGroups({ rows, classOf, st, save, catNames, S }) {
         <div style={S.h2}>Your groups</div>
         <button style={{ ...S.btn(false), minHeight: 36, padding: "6px 12px" }} aria-expanded={show} onClick={() => setShow(!show)}>{show ? "Hide" : "Show and edit"}</button>
       </div>
-      <div style={{ ...S.sub, margin: 0 }}>Started from your categories. Your groups and choices are kept on this phone and never written onto your entries.</div>
+      <div style={{ ...S.sub, margin: 0 }}>Started from your categories. Your groups and choices are never written onto your entries.</div>
       {show && <>
         <div style={{ marginTop: 8 }}>
           {groupsFlat(st.groups).map((g) => { const t = sum(g.id); return <button key={g.id} data-grp-row={g.name} onClick={() => openGroup(g)} style={{ width: "100%", display: "flex", gap: 8, alignItems: "center", background: "none", border: "none", borderTop: `1px solid ${theme.cardBorder}`, padding: `10px 0 10px ${Math.min(g.depth, 6) * 16}px`, color: "#fff", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
@@ -9070,6 +9206,8 @@ function PatternsView({ allExpenses }) {
   const [leave, setLeaveRaw] = useState(getPatternLeaveOut);
   const setLeave = (fn) => setLeaveRaw((cur) => { const next = typeof fn === "function" ? fn(cur) : fn; setPatternLeaveOut(next); return next; });
   const [trips, setTripsRaw] = useState(getTrips);
+  // Changes from another device: show them, and drop an Undo that would take them back.
+  useEffect(() => { const h = () => { setSavedGroups(getGroups()); setLeaveRaw(getPatternLeaveOut()); setTripsRaw(getTrips()); setUndo(null); }; window.addEventListener(VIEW_SYNCED_EVT, h); return () => window.removeEventListener(VIEW_SYNCED_EVT, h); }, []);
   const saveTrips = (list) => { setTrips(list); setTripsRaw(getTrips()); };
   const [full, setFull] = useState(false);
   const [per, setPer] = useState("month");
@@ -9148,6 +9286,7 @@ function PatternsView({ allExpenses }) {
 
   return (
     <div>
+      <ViewSyncNote />
       <GroupPicker st={st} setPick={setPick} save={saveGroups} S={S} />
       <div style={card}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
@@ -9197,7 +9336,7 @@ function PatternsView({ allExpenses }) {
           <button style={btn(false)} onClick={() => { setFind(""); setSheet(true); }}>Change what's left out</button>
           <button style={btn(true)} onClick={() => setFull((f) => !f)}>{full ? "Back to patterns" : "Show full total"}</button>
         </div>
-        <div style={{ fontSize: 11, color: theme.textDim, marginTop: 8 }}>Remembered on this phone. Weekend peaks are never left out automatically.</div>
+        <div style={{ fontSize: 11, color: theme.textDim, marginTop: 8 }}>Remembered for next time. Weekend peaks are never left out automatically.</div>
       </div>
 
       <NeedsClassification needs={needs} st={st} save={saveGroups} S={S} />
@@ -9283,7 +9422,7 @@ function PatternsView({ allExpenses }) {
 
       <div style={card}>
         <div style={h2}>Trips</div>
-        <div style={sub}>Days you mark as a trip are compared separately, so a trip doesn't look like a normal weekend. Saved on this phone.</div>
+        <div style={sub}>Days you mark as a trip are compared separately, so a trip doesn't look like a normal weekend.</div>
         {trips.map((t) => (
           <div key={t.id} style={{ ...row, borderTop: `1px solid ${theme.cardBorder}` }} data-pat-trip={t.name}>
             <span style={{ width: 10, height: 10, borderRadius: 3, background: PAT_COL.trip, flexShrink: 0 }} />
