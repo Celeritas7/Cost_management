@@ -31,7 +31,7 @@ useTheme:()=>({theme:{},inputStyle:{},currency:'JPY',favouriteAreas:areas,stopPi
 useExpenseMutations:()=>({modals:null,insertExpense:()=>{writes++;}})});
 // The ⚡ shop search hooks are covered in quick-add-bubble.cjs; this page does not search.
 Object.assign(ctx,{useShopFinder:()=>({catalogue:null,cands:null,locErr:'',search:null,capped:false,searching:false,isBusy:()=>false,locate(){throw new Error('no search on this page');},clear(){}}),
- useCaptureEntry:()=>({form:null,saving:false,modals:null,startForm(){},cancel(){}}),shopFinderList:()=>null,captureEntryForm:()=>null,shopFinderStatus:()=>''});
+ useCaptureEntry:()=>({form:null,saving:false,modals:null,startForm(){},cancel(){}}),shopFinderList:()=>null,shopKindChips:()=>null,captureEntryForm:()=>null,shopFinderStatus:()=>''});
 vm.runInContext(babel.babelTransform(src.slice(src.indexOf('// Frequent transaction shortcuts'),src.indexOf('function SmartEntryView')),'panel.jsx',false,[],[]).code,ctx);
 const render=()=>{cursor=0;return ctx.FrequentTransactionsPanel({userId:'test',allExpenses:[{id:1,shop:'Mart',category:'Food',place_name:'East branch',amount:100,date:'2026-11-18'}]});};
 const nodes=n=>!n||typeof n!=='object'?[]:Array.isArray(n)?n.flatMap(nodes):[n,...nodes(n.props?.children)];
