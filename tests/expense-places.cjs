@@ -25,7 +25,7 @@ Object.assign(context, {
   require:()=>({jsx:(type,props)=>({type,props}),jsxs:(type,props)=>({type,props})}),
   useState(initial){const i=cursor++;if(!(i in state))state[i]=initial;return [state[i],v=>state[i]=typeof v==='function'?v(state[i]):v];},
   useRef(initial){const i=cursor++;return state[i]||(state[i]={current:initial});},
-  usePlaces: () => ({ groups: [], ofKey: () => null, of: () => null }), PlaceHint: () => null, placeLeafKey: () => '', rememberPlaceAddress() {}, useMemo:fn=>fn(), useTheme:()=>({theme,inputStyle:{},labelStyle:{},fetchData(){},categories:[{name:'Food'}],currency:'JPY'}),
+  getPlaceMatches: () => ({ same: [], diff: [], addr: {} }), getBranches: () => [], buildPlaces: () => ({ groups: [] }), joinNearbyRows: rows => rows, usePlaces: () => ({ groups: [], ofKey: () => null, of: () => null }), PlaceHint: () => null, placeLeafKey: () => '', rememberPlaceAddress() {}, useMemo:fn=>fn(), useTheme:()=>({theme,inputStyle:{},labelStyle:{},fetchData(){},categories:[{name:'Food'}],currency:'JPY'}),
   useExpenseMutations:()=>({insertExpense:async row=>{writes.push(row);return resolveSave ? new Promise(r=>resolveSave=r) : outcome;},modals:null}),
   inferCategory:()=>({category:'Food',step:1}),CASCADE_LABELS:{1:'history'},ymdToday:()=> '2026-11-11',CUR:{symbol:'¥'},Icon:()=>null,
   saveBranch:b=>{savedBranches.push(b);return b;}, branchPos:p=>({lat:p.lat==null?NaN:Number(p.lat),lng:p.lng==null?NaN:Number(p.lng)}),
