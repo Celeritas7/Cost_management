@@ -79,6 +79,7 @@ async function main(){
     ...H,navigator,console,
     useState(initial){const i=cursor++;if(!(i in state))state[i]=typeof initial==='function'?initial():initial;return [state[i],v=>{state[i]=typeof v==='function'?v(state[i]):v;}];},
     useRef(initial){const i=cursor++;return state[i]||(state[i]={current:initial});},
+    getPlaceMatches: () => ({ same: [], diff: [], addr: {} }), getBranches: () => [], buildPlaces: () => ({ groups: [] }), joinNearbyRows: rows => rows, 
     useMemo:fn=>fn(),
     useTheme:()=>({theme:{},inputStyle:{},labelStyle:{},currency:'JPY',categories:[],stopPins:[pin('Daiso','Shopping',12,'Nearby'),pin('Taxi','Transportation',1)],shops:[{name:'Daiso'}]}),
     useExpenseMutations:()=>({insertExpense:async()=>({ok:true}),modals:null}),
