@@ -67,6 +67,24 @@ const headings=tree.filter(n=>n.type==='h4').map(n=>n.props.children);assert.dee
 assert.equal(nodes(render()).filter(n=>n.type==='button'&&n.props.style.minHeight===66).length,5,'favourites still listed');
 const shop=find(n=>n.type==='button'&&nodes(n).some(c=>c.props?.children?.[0]==='FamilyMart Office East'));
 assert.ok(nodes(shop).some(c=>Array.isArray(c.props?.children)&&c.props.children.join('')==='22 m'),'distance shown');
+// Don't know the name: pick a kind. Names come back even when they don't contain the word "cafe"; one tap is one lookup.
+const label=n=>[n.props?.children].flat().join(''),shopNames=()=>nodes(render()).filter(n=>n.type==='span').map(n=>[n.props.children].flat()[0]).filter(x=>typeof x==='string');
+const kinds=()=>nodes(render()).filter(n=>n.type==='button'&&typeof n.props['aria-pressed']==='boolean');
+assert.deepEqual(kinds().map(label),['Café','Restaurant','Bakery','Convenience','Supermarket','Pharmacy','Clothes']);
+const savedAnswer=hubAnswer,cafes=Array.from({length:8},(_,i)=>({name:'Komorebi '+i,place_id:'k'+i,types:['coffee_shop'],lat:35+(i+1)*0.0002,lng:139}));
+hubAnswer={res:{status:'fetched',calls:4,candidates:[...cafes,{name:'FamilyMart Office East',place_id:'fm-east',types:['convenience_store'],lat:35.0001,lng:139}]}};
+kinds()[0].props.onClick();await tick();
+assert.equal(lookups.length,2);assert.deepEqual([lookups[1].mode,lookups[1].query,lookups[1].wider],['cost_shops','cafe',false]);assert.equal(kinds()[0].props['aria-pressed'],true);
+assert.deepEqual(shopNames().filter(x=>/^Komorebi/.test(x)),['Komorebi 0','Komorebi 1','Komorebi 2','Komorebi 3','Komorebi 4'],'five new shops, although one of your own is listed too');
+assert.ok(shopNames().includes('FamilyMart Office East'));
+find(n=>n.type==='button'&&label(n)==='Show 3 more').props.onClick();assert.equal(shopNames().filter(x=>/^Komorebi/.test(x)).length,8);assert.equal(lookups.length,2,'show more is free');
+kinds()[0].props.onClick();await tick();assert.equal(lookups.length,2,'the same kind again is free');
+find(n=>n.props?.['aria-label']==='Quick add shop name').props.onChange({target:{value:'cafe'}});find(n=>n.type==='form').props.onSubmit({preventDefault(){}});await tick();
+assert.equal(lookups.length,3,'a typed name is its own search');assert.equal(shopNames().filter(x=>/^Komorebi/.test(x)).length,0,'and still has to match');
+hubAnswer={res:{status:'empty',calls:5,candidates:[]}};kinds()[2].props.onClick();await tick();assert.ok(nodes(render()).some(n=>/^No bakeries found within 750 m\./.test(label(n))));
+find(n=>n.type==='button'&&label(n)==='Search farther · 3 km').props.onClick();await tick();assert.deepEqual([lookups[4].query,lookups[4].wider],['bakery',true]);assert.ok(nodes(render()).some(n=>/^No bakeries found within 3 km\./.test(label(n))));
+hubAnswer={res:{status:'capped'}};kinds()[1].props.onClick();await tick();assert.equal(lookups.length,6);assert.ok(nodes(render()).some(n=>/^Monthly lookup limit reached/.test(label(n))),'plain message, no retry');
+lookups.length=1;hubAnswer=savedAnswer;
 const before=writes.length;shop.props.onClick();
 assert.ok(!nodes(render()).some(n=>n.props?.role==='dialog'&&n.props['aria-label']==='Quick add'),'picking a shop closes the sheet');
 assert.ok(nodes(render()).some(n=>n.props?.['aria-label']==='Add expense at this shop'),'same add form as Capture');

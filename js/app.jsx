@@ -1210,7 +1210,7 @@ function captureSameMerchant(a, b) {
   // Different named branches are never collapsed merely because they share a chain.
   return !!ab && !!bb && ab.key === bb.key && (an === ab.prefix || bn === bb.prefix);
 }
-function rankCaptureShops(candidates, catalogue, query = "", position = null, radius = Infinity) {
+function rankCaptureShops(candidates, catalogue, query = "", position = null, radius = Infinity, others = null) {
   const compare = (a, b) => b.priority - a.priority || a.distance_m - b.distance_m;
   const seen = new Set();
   const ranked = candidates.filter(captureEligible)
@@ -1241,7 +1241,9 @@ function rankCaptureShops(candidates, catalogue, query = "", position = null, ra
     match.priority = Math.max(pin.priority, match.priority); match.known = true;
     mergedPins.add(pin);
   }
-  return ranked.filter(c => !mergedPins.has(c)).sort(compare).slice(0, 5);
+  const rows = ranked.filter(c => !mergedPins.has(c)).sort(compare);
+  // With "others", your own shops (at most 5) don't use up the places for shops that are new to you.
+  return others == null ? rows.slice(0, 5) : [...rows.filter(c => c.known).slice(0, 5), ...rows.filter(c => !c.known).slice(0, others)];
 }
 
 function enrichRow(r) {
@@ -7456,7 +7458,7 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
     // Started by the tap only (never on render). Reuses the last answer within 2 minutes and 50 m.
     finder.locate("", false, { reuse: true });
   };
-  const searchShops = (query, wider = false) => { if (!finder.isBusy()) finder.locate(query, wider, { reuse: true }); };
+  const searchShops = (query, wider = false, kind = "") => { if (!finder.isBusy()) finder.locate(query, wider, { reuse: true, kind }); };
   const pickShop = c => { setQuickOpen(false); setShopAdded(false); shopEntry.startForm(c.name, c.place_types || [], c); };
   const manage = () => { try { localStorage.setItem("cm_smart_seg", "favourites"); } catch {} setView("smart"); };
   const toggle = key => {
@@ -7492,13 +7494,14 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
           <h4 style={{color:theme.text,margin:"12px 0 4px",fontSize:14}}>Shops near you</h4>
           {finder.searching && !finder.search?.query && <p role="status" style={{fontSize:13,color:theme.textMuted,margin:"4px 0"}}>Finding shops…</p>}
           {finder.locErr && <p role="status" style={{fontSize:13,color:theme.warning,margin:"4px 0"}}>{finder.locErr}</p>}
-          {shopFinderList({ theme, cands: finder.cands, disabled: finder.searching, onPick: pickShop, buttonStyle: {...button,fontSize:14,fontWeight:650} })}
+          {shopFinderList({ theme, cands: finder.cands, disabled: finder.searching, onPick: pickShop, buttonStyle: {...button,fontSize:14,fontWeight:650}, more: finder.more, onMore: finder.showMore })}
+          {shopKindChips({ theme, finder, onKind: (q, many) => { setShopQuery(""); searchShops(q, false, many); } })}
           <form onSubmit={e => { e.preventDefault(); if (shopQuery.trim()) searchShops(shopQuery.trim()); }} style={{display:"flex",gap:8,marginTop:10}}>
             <input type="search" aria-label="Quick add shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={shopQuery} disabled={finder.searching}
               onChange={e => setShopQuery(e.target.value)} style={{...inputStyle,minWidth:0,flex:1,fontSize:16}}/>
             <button type="submit" style={button} disabled={finder.searching || !shopQuery.trim()}>{finder.searching && finder.search?.query ? "Searching…" : "Search nearby"}</button>
           </form>
-          {finder.search?.query && !finder.search.wider && !finder.searching && !finder.capped && <button type="button" style={{...button,background:"transparent",border:0,color:theme.primary,padding:"8px 0"}} onClick={() => searchShops(finder.search.query, true)}>Search farther · 3 km</button>}
+          {finder.search?.query && !finder.search.wider && !finder.searching && !finder.capped && <button type="button" style={{...button,background:"transparent",border:0,color:theme.primary,padding:"8px 0"}} onClick={() => searchShops(finder.search.query, true, finder.search.kind)}>Search farther · 3 km</button>}
           <div aria-live="polite" style={{fontSize:11,color:theme.textMuted,marginTop:6}}>{shopFinderStatus(finder)}</div>
           <h4 style={{color:theme.text,margin:"16px 0 4px",fontSize:14}}>Favourites</h4>
           <p style={{fontSize:12,color:theme.textMuted}}>{filters.area ? "Selected area" : freshPosition ? "Near you · within 1 km of saved areas" : "Time matches · location not checked"} · local time {new Date(clock).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}</p>
@@ -8507,10 +8510,10 @@ function ShopCaptureView({ allExpenses }) {
   const [manualName, setManualName] = useState("");
   const entry = useCaptureEntry(allExpenses, finder.catalogue, () => { finder.clear(); setManualName(""); });
   const { form, saving, saved } = entry;
-  const locate = (query = "", wider = false) => {
+  const locate = (query = "", wider = false, kind = "") => {
     if (finder.isBusy()) return;
     entry.reset();
-    finder.locate(query, wider);
+    finder.locate(query, wider, kind ? { reuse: true, kind } : {});
   };
   const { cands, locErr, search, searching, capped } = finder;
   const buttonStyle = { minHeight: 44, padding: "10px 14px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 14, fontWeight: 650, cursor: "pointer" };
@@ -8522,6 +8525,7 @@ function ShopCaptureView({ allExpenses }) {
         <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><Icon name="crosshair" size={15}/>Capture this shop</div>
         <button type="button" onClick={() => { setManualName(""); locate(); }} disabled={searching || !!form} style={{ ...buttonStyle, width: "100%", background: theme.primary, color: "#fff", border: 0 }}>{searching && !search?.query ? "Finding shops…" : "📍 Find shops near me"}</button>
         {!form && <>
+          {shopKindChips({ theme, finder, onKind: (q, many) => { setManualName(""); locate(q, false, many); } })}
           <form onSubmit={e => { e.preventDefault(); if (manualName.trim()) locate(manualName.trim()); }} style={{ display: "flex", gap: 8, marginTop: 10 }}>
             <input type="search" aria-label="Shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={manualName} disabled={searching}
               onChange={e => { setManualName(e.target.value); finder.clear(); entry.reset(); }}
@@ -8530,8 +8534,8 @@ function ShopCaptureView({ allExpenses }) {
           </form>
           <div style={{ marginTop: 8, fontSize: 12, color: theme.textMuted }} aria-live="polite">{shopFinderStatus(finder)}</div>
           {locErr && <p role="status" style={{ fontSize: 13, color: theme.warning }}>{locErr}</p>}
-          {shopFinderList({ theme, cands, disabled: searching, onPick: c => entry.startForm(c.name, c.place_types || [], c), buttonStyle })}
-          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.query, true)}>Search farther · 3 km</button>}
+          {shopFinderList({ theme, cands, disabled: searching, onPick: c => entry.startForm(c.name, c.place_types || [], c), buttonStyle, more: finder.more, onMore: finder.showMore })}
+          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.query, true, search.kind)}>Search farther · 3 km</button>}
           {manualName.trim() && <button type="button" style={linkStyle} disabled={searching} onClick={() => { finder.setLocErr(""); entry.startForm(manualName.trim(), []); }}>Use typed name manually</button>}
         </>}
         {saved && !form && <div role="status" style={{ fontSize: 13, color: theme.success, marginTop: 10 }}>Expense added.</div>}
@@ -8547,9 +8551,13 @@ function ShopCaptureView({ allExpenses }) {
 // Your saved shop and branch pins come first (free); then at most ONE lookup through the hub
 // (hubPlacesNearby → akatsuki-places-nearby, which counts against the monthly limit even when
 // it fails). Quick add passes { reuse: true }: a second tap within 2 minutes and 50 m of the
-// last search shows the same results again instead of asking Google twice.
+// same search shows the same results again instead of asking Google twice.
 const SHOP_FINDER_REUSE_MS = 120000, SHOP_FINDER_REUSE_M = 50;
-let shopFinderLast = null; // { pos, at, query, wider, cands, candSource, capped, err, hubCalls }
+// For when you don't know the name: one tap looks for this kind of shop near you and lists the names.
+const SHOP_KINDS = [["Café", "cafe", "cafés"], ["Restaurant", "restaurant", "restaurants"], ["Bakery", "bakery", "bakeries"], ["Convenience", "convenience store", "convenience stores"],
+  ["Supermarket", "supermarket", "supermarkets"], ["Pharmacy", "drugstore", "pharmacies"], ["Clothes", "clothing store", "clothes shops"]];
+const SHOP_LIST_FIRST = 5, SHOP_LIST_MAX = 20; // the hub sends at most 20; "Show more" is free
+const shopFinderRecent = {}; // one per search: { pos, at, query, wider, cands, candSource, capped, err, hubCalls }
 function shopFinderReusable(last, pos, query, wider, now = Date.now()) {
   return !!(last && pos && last.query === query && last.wider === wider && now - last.at >= 0 && now - last.at < SHOP_FINDER_REUSE_MS
     && distanceMeters(last.pos, pos) <= SHOP_FINDER_REUSE_M);
@@ -8576,15 +8584,17 @@ function useShopFinder(allExpenses) {
   const [locState, setLocState] = useState("idle");
   const [cands, setCands] = useState(null);
   const [locErr, setLocErr] = useState("");
+  const [more, setMore] = useState(false);
   const lookupBusy = useRef(false);
   const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
-  const clear = () => { setSearch(null); setCands(null); setLocErr(""); setCandSource(null); setCapped(false); };
+  const clear = () => { setMore(false); setSearch(null); setCands(null); setLocErr(""); setCandSource(null); setCapped(false); };
   const show = (m) => { setCands(m.cands); setCandSource(m.candSource); setCapped(!!m.capped); setLocErr(m.err || ""); if (m.hubCalls != null) setHubCalls(m.hubCalls); };
-  const locate = async (query = "", wider = false, { reuse = false } = {}) => {
+  const locate = async (query = "", wider = false, { reuse = false, kind = "" } = {}) => {
     if (lookupBusy.current) return;
     lookupBusy.current = true;
     setLocState("locating"); setLocErr(""); setCands(null);
-    setCandSource(null); setCapped(false); setSearch({ query, wider });
+    setCandSource(null); setCapped(false); setMore(false); setSearch({ query, wider, kind });
+    const asked = kind ? "kind:" + query : query; // a kind lists everything found; a typed name must match
     try {
       const kept = reuse ? freshKeptPosition() : null;
       const fix = kept ? null : await new Promise((resolve, reject) => {
@@ -8595,24 +8605,25 @@ function useShopFinder(allExpenses) {
       const pos = kept || { lat: fix.coords.latitude, lng: fix.coords.longitude };
       const radius = query ? (wider ? 3000 : 750) : 300;
       if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
-      if (reuse && shopFinderReusable(shopFinderLast, pos, query, wider)) { show({ ...shopFinderLast, candSource: shopFinderLast.capped ? null : "reused" }); return; }
-      const pins = capturePinCandidates([...stopPins, ...branchPins]);
+      const recent = shopFinderRecent[asked + "|" + wider];
+      if (reuse && shopFinderReusable(recent, pos, asked, wider)) { show({ ...recent, candSource: recent.capped ? null : "reused" }); return; }
+      const pins = capturePinCandidates([...stopPins, ...branchPins]).filter(p => !kind || captureQueryMatches(p.name, query));
       const local = rankCaptureShops(pins, catalogue, query, pos, radius);
       setCands(local);
       if (local.length === 5 || navigator.onLine === false) {
         if (!local.length) setLocErr("Offline. No matching saved shops nearby. You can enter the shop manually.");
         return;
       }
-      const remember = (m) => { if (reuse) shopFinderLast = { pos, at: Date.now(), query, wider, ...m }; show(m); };
+      const remember = (m) => { if (reuse) shopFinderRecent[asked + "|" + wider] = { pos, at: Date.now(), query: asked, wider, ...m }; show(m); };
       const { res } = await hubPlacesNearby({ ...pos, mode: "cost_shops", query, wider });
       const calls = res?.calls != null ? res.calls : null;
       if (calls != null) setHubCalls(calls);
       if (res?.status === "capped") { remember({ cands: local, candSource: null, capped: true, hubCalls: calls, err: "Monthly lookup limit reached. Choose a saved shop or enter the name manually." }); return; }
       if (!Array.isArray(res?.candidates)) throw new Error(res?.reason || "Shop search is unavailable. You can enter the name manually.");
       const places = res.candidates.filter(c => c && typeof c === "object").map(c => ({ ...c, place_types: Array.isArray(c.types) ? c.types : [], source: "google" }));
-      const results = rankCaptureShops([...places, ...pins], catalogue, query, pos, radius);
+      const results = rankCaptureShops([...places, ...pins], catalogue, kind ? "" : query, pos, radius, SHOP_LIST_MAX);
       remember({ cands: results, candSource: res.cached ? "cache" : "google", capped: false, hubCalls: calls,
-        err: results.length ? "" : (query ? `No shops matching “${query}” within ${wider ? "3 km" : "750 m"}.` : "No shops found within 300 m. Try a shop name.") });
+        err: results.length ? "" : kind ? `No ${kind} found within ${wider ? "3 km" : "750 m"}. Try another kind, or type a name.` : (query ? `No shops matching “${query}” within ${wider ? "3 km" : "750 m"}.` : "No shops found within 300 m. Try a shop name.") });
     } catch (e) {
       setLocErr(e.blocked ? "Shop search is offline. You can enter the name manually." : (e.message || "Couldn’t search nearby shops."));
     } finally {
@@ -8620,10 +8631,20 @@ function useShopFinder(allExpenses) {
     }
   };
   return { catalogue, cands, locErr, setLocErr, search, capped, candSource, hubCalls, searching: locState === "locating",
-    isBusy: () => lookupBusy.current, locate, clear };
+    isBusy: () => lookupBusy.current, locate, clear, more, showMore: () => setMore(true) };
 }
 // Plain render helpers (no hooks of their own), so both screens can call them inline.
-function shopFinderList({ theme, cands, disabled, onPick, buttonStyle }) {
+function shopKindChips({ theme, finder, onKind }) {
+  return <div role="group" aria-label="Kind of shop" style={{ marginTop: 10 }}>
+    <div style={{ fontSize: 13, color: theme.textMuted, marginBottom: 6 }}>Don't know the name? Pick a kind to see what's near you.</div>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{SHOP_KINDS.map(([label, query, many]) => {
+      const on = !!finder.search?.kind && finder.search.query === query;
+      return <button type="button" key={label} aria-pressed={on} disabled={finder.searching} onClick={() => onKind(query, many)}
+        style={{ minHeight: 44, padding: "8px 13px", borderRadius: 22, border: `1px solid ${on ? theme.primary : theme.cardBorder}`, background: on ? theme.primary + "33" : theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 13.5, cursor: "pointer" }}>{on && finder.searching ? "Searching…" : label}</button>;
+    })}</div>
+  </div>;
+}
+function shopFinderList({ theme, cands, disabled, onPick, buttonStyle, more, onMore }) {
   if (!cands?.length) return null;
   return <div className="cm-slide-in" style={{ display: "grid", gap: 6 }}>
     {[true, false].map(known => {
@@ -8631,11 +8652,12 @@ function shopFinderList({ theme, cands, disabled, onPick, buttonStyle }) {
       if (!group.length) return null;
       return <div key={String(known)} style={{ display: "grid", gap: 6 }}>
         <strong style={{ fontSize: 13, color: theme.textMuted, marginTop: 10 }}>{known ? "Your shops nearby" : "Other nearby shops"}</strong>
-        {group.map(c => <button type="button" key={c.place_id || c.name + (c.pin_key || c.address)} disabled={disabled} onClick={() => onPick(c)}
+        {(known || more || !onMore ? group : group.slice(0, SHOP_LIST_FIRST)).map(c => <button type="button" key={c.place_id || c.name + (c.pin_key || c.address)} disabled={disabled} onClick={() => onPick(c)}
           style={{ ...buttonStyle, display: "flex", alignItems: "center", gap: 10, textAlign: "left", width: "100%" }}>
           <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{c.name}{(c.place_name || c.address) && <span style={{ display: "block", fontSize: 13, fontWeight: 400, color: theme.textMuted }}>{c.place_name || c.address}</span>}{c.known && <span style={{ display: "block", fontSize: 11, fontWeight: 500, color: theme.textMuted }}>{c.priority >= 2 ? "Saved location" : "Familiar shop"}</span>}</span>
           {c.distance_m != null && <span style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{c.distance_m} m</span>}
         </button>)}
+        {!known && !more && onMore && group.length > SHOP_LIST_FIRST && <button type="button" onClick={onMore} style={{ ...buttonStyle, width: "100%", background: "transparent", color: theme.primary }}>Show {group.length - SHOP_LIST_FIRST} more</button>}
       </div>;
     })}
   </div>;
