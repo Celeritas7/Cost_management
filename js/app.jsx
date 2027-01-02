@@ -1365,8 +1365,8 @@ function App({ session, onSignOut, reminderScope }) {
   const regionPending = useMemo(() => pending.filter((p) => { const r = recurring.find((x) => x.id === p.rule_id); return r ? regionOf(r) === currency : true; }), [pending, recurring, currency]);
   const regionTriggers = useMemo(() => locTriggers.filter((t) => regionOf(t) === currency), [locTriggers, currency]);
 
-  // ── Learned spots awaiting review: one count, owned here, badged on the Settings pill and
-  // the Areas chip. ShopAreasPanel writes back to it so Keep/Drop updates both at once.
+  // ── Learned spots awaiting review: one count, owned here, badged on the Smart tab and
+  // its Places button. ShopAreasPanel writes back to it so Keep/Drop updates both at once.
   const [pendingSpots, setPendingSpots] = useState(0);
   useEffect(() => {
     let dead = false;
@@ -1817,6 +1817,7 @@ function App({ session, onSignOut, reminderScope }) {
     return () => { dead = true; };
   }, [loading]);
   useEffect(() => { if (!loading) syncBranches(); }, [loading]);
+  useEffect(() => { if (!loading) return startHubSync(session.user.id); }, [loading, session.user.id]);
   useEffect(() => (loading ? undefined : startViewSync()), [loading]);
   const [backfillOpen, setBackfillOpen] = useState(false);
 
@@ -1825,7 +1826,7 @@ function App({ session, onSignOut, reminderScope }) {
   // An anchor is held while you stay inside cfg.radius of it; crossing the
   // category's stay threshold records ONE stop, which then tracks its own end time.
   const stopRef = useRef({ anchor: null, since: 0, id: null, miss: 0, lastEnd: 0 });
-  // Optional shop lookup for a new unnamed stop (switch in Settings → Stop logging, off by default).
+  // Optional shop lookup for a new unnamed stop (switch in Smart → Places → Stop logging, off by default).
   const autoShopEnv = useRef({ allExpenses: [], shops: [], validCats: [] });
   const autoStopShops = (stop) => {
     const e = autoShopEnv.current, catalogue = captureCatalogue(e.allExpenses, e.shops);
@@ -2055,7 +2056,7 @@ function App({ session, onSignOut, reminderScope }) {
   const hideFloating = isMobile && keyboardUp;
 
   return (
-    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, reminderScope, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, openStopDay, stopPins, branchPins, openBranchBackfill: () => setBackfillOpen(true), favouriteAreas, favouriteAreaStatus }}>
+    <ThemeContext.Provider value={{ theme, themeName, inputStyle, labelStyle, pillStyle, supabase, reminderScope, fetchData, categories, tags, getCatIcon, getCatColor, getTagIcon, getTagColor, shops: regionShops, recurring: regionRecurring, currency, changeTheme, setView, presetDate, setPresetDate, locTriggers: regionTriggers, reloadTriggers, checkLocation, locStatus, simulateStop, stopStatus, openStopDay, stopPins, branchPins, openBranchBackfill: () => setBackfillOpen(true), favouriteAreas, favouriteAreaStatus, reloadAreas: () => setPinsVer((v) => v + 1) }}>
       <div style={{minHeight:"100vh",background:theme.bg,color:theme.text,fontFamily:"'Noto Sans JP', system-ui, sans-serif"}}>
         {/* Header */}
         <div style={{background:theme.headerBg,borderBottom:`1px solid ${theme.cardBorder}`,padding:"calc(14px + env(safe-area-inset-top, 0px)) 16px 14px"}}>
@@ -2063,7 +2064,7 @@ function App({ session, onSignOut, reminderScope }) {
           <div style={{display:"flex",alignItems:"center",gap:10,minWidth:0}}><img src="icons/icon.svg" alt="" width="30" height="30" style={{borderRadius:8,display:"block",flexShrink:0}}/><h1 style={{fontSize:18,fontWeight:700,color:"#fff",margin:0,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>Cost Management</h1></div>
           <div style={{display:"flex",gap:4,flexWrap:isMobile?"nowrap":"wrap",alignItems:"center",flexShrink:0}}>
             {(isMobile ? navTabs.filter(t => t.id === "settings") : navTabs).map(tab => (
-              <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{...pillStyle(view===tab.id || (tab.id==="transactions" && HISTORY_VIEWS.includes(view))),padding:"5px 11px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}><Icon name={tab.icon} size={15}/>{isMobile && tab.id==="settings" ? "" : tab.label}{tab.id==="settings" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{background:"#f59e0b",color:"#1a1000",fontSize:9,fontWeight:800,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{pendingSpots}</span>}</button>
+              <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{...pillStyle(view===tab.id || (tab.id==="transactions" && HISTORY_VIEWS.includes(view))),padding:"5px 11px",fontSize:11,display:"inline-flex",alignItems:"center",gap:6}}><Icon name={tab.icon} size={15}/>{isMobile && tab.id==="settings" ? "" : tab.label}{tab.id==="smart" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{background:"#f59e0b",color:"#1a1000",fontSize:9,fontWeight:800,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{pendingSpots}</span>}</button>
             ))}
             {!isMobile && regionPending.length>0 && (
               <button onClick={() => setView("outstanding")} title="Outstanding payments" style={{...pillStyle(view==="outstanding"),padding:"5px 9px",fontSize:11,display:"inline-flex",alignItems:"center",gap:5}}><Icon name="inbox" size={15}/><span style={{background:theme.danger,color:"#fff",fontSize:9,fontWeight:700,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{regionPending.length}</span></button>
@@ -2150,7 +2151,7 @@ function App({ session, onSignOut, reminderScope }) {
           ) : view === "transactions" ? (
             <TransactionsView pageTx={pageTx} txPage={txPage} setTxPage={setTxPage} txPages={txPages} />
           ) : view === "smart" || view === "farecalc" || view === "capture" ? (
-            <SmartEntryView allExpenses={RAW} dueAdd={dueAdd} userId={session.user.id} />
+            <SmartEntryView allExpenses={RAW} dueAdd={dueAdd} userId={session.user.id} pendingSpots={pendingSpots} onPendingSpots={setPendingSpots} />
           ) : view === "outstanding" ? (
             <OutstandingView pending={regionPending} recurring={recurring} refresh={async () => { const { data: p } = await supabase.from("cost_management_pending").select("*").eq("status", "pending").order("due_date"); setPending(p || []); await fetchData(); }} />
           ) : view === "sukkiri" ? (
@@ -2162,7 +2163,7 @@ function App({ session, onSignOut, reminderScope }) {
               <SentToWFView />
             </div>
           ) : (
-            <SettingsView allExpenses={RAW} pendingSpots={pendingSpots} onPendingSpots={setPendingSpots}/>
+            <SettingsView allExpenses={RAW}/>
           )}
         </div>
 
@@ -2172,8 +2173,9 @@ function App({ session, onSignOut, reminderScope }) {
             {bottomTabs.map(tab => {
               const on = view===tab.id || (tab.id==="transactions" && HISTORY_VIEWS.includes(view));
               return (
-                <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,minHeight:52,border:"none",borderRadius:12,cursor:"pointer",fontFamily:"inherit",fontSize:10,fontWeight:600,background:on?theme.primaryGlow:"transparent",color:on?"#fff":theme.textMuted}}>
+                <button key={tab.id} onClick={() => { setView(tab.id); setTxPage(0); }} style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,minHeight:52,border:"none",borderRadius:12,cursor:"pointer",fontFamily:"inherit",fontSize:10,fontWeight:600,position:"relative",background:on?theme.primaryGlow:"transparent",color:on?"#fff":theme.textMuted}}>
                   <Icon name={tab.icon} size={19}/>{tab.label}
+                  {tab.id==="smart" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{position:"absolute",top:4,right:"50%",marginRight:-20,background:"#f59e0b",color:"#1a1000",fontSize:9,fontWeight:800,borderRadius:9,padding:"1px 5px",lineHeight:1.6}}>{pendingSpots}</span>}
                 </button>
               );
             })}
@@ -2386,6 +2388,13 @@ async function drainOutbox(retryRejected = false) {
           continue;
         }
         if (netError(msg) || !navigator.onLine) break;
+        if (it.table === "cost_management_hubs") {
+          // Hubs keep their own list of what isn't confirmed yet, so a refused one never holds up your entries.
+          hubOffNow(msg);
+          pendingOutboxAck = { qid: it.qid };
+          if (!persistOutboxAck()) break;
+          continue;
+        }
         // Retain the rejected operation and its dependants in FIFO order. Never
         // drop or rotate a rejected insert ahead of its own edits or deletes.
         const current = readOutbox();
@@ -2687,7 +2696,7 @@ window.cm.requests = { list: getRequests, hub: reqHub, trace: traceRequests, pol
 const STOPS_KEY = "cm_stops", STOP_CFG_KEY = "cm_stop_cfg", STOPS_EVT = "cm-stops-changed", STOP_BLOCKS_KEY = "cm_stop_blocks";
 // Per-category dwell minutes, seeded from the triage decision: konbini 1,
 // supermarket 5, clothing 10, restaurant 20. Categories not listed here use
-// cfg.defaultMinutes (4). Every real category is editable in Settings → Triggers.
+// cfg.defaultMinutes (4). Every real category is editable in Smart → Places.
 const STOP_CAT_SEED = { "Convenience": 1, "Konbini": 1, "コンビニ": 1, "Supermarket": 5, "Asian shop": 5, "Café": 5, "Cafe": 5, "Clothing": 10, "Shopping": 10, "Restaurant": 20, "Daily need stuffs": 4 };
 const STOP_CFG_DEFAULT = { enabled: true, defaultMinutes: 4, radius: 70, perCat: {}, cats: {}, unknown: true, blockRadius: 80, autoShops: false };
 // Stops are opt-in per category. Only categories you actually walk into and stand
@@ -2791,6 +2800,224 @@ function useBranches() {
   useEffect(() => { const h = () => setList(getBranches()); window.addEventListener(BRANCHES_EVT, h); return () => window.removeEventListener(BRANCHES_EVT, h); }, []);
   return list;
 }
+// ── HUBS (migrations/023) · your own groups of areas, the same on every device ──
+// An area is in one hub at most. Saved here first (cm_hubs_v1:<sign-in>), then in cost_management_hubs: "unsent" and
+// "gone" hold what the server hasn't confirmed, so a change made offline, or before 023 runs, is never lost.
+// "copied" hubs come from the names typed in Favourites before this version. Another device may have typed the same
+// name, so they are matched by name with the server's hubs before being sent, never sent blind.
+const HUB_TABLE = "cost_management_hubs", HUBS_EVT = "cm-hubs-changed", HUB_NAME_MAX = 80;
+let hubUser = "", hubServerOff = false, hubSyncBusy = false, hubSyncAgain = false, hubSyncTimer = null, hubSyncLast = 0, hubEdits = 0;
+const hubStoreKey = (uid) => "cm_hubs_v1:" + uid;
+const cleanHub = (h) => (h && typeof h === "object" && h.id && String(h.name || "").trim() ? { id: String(h.id), region: h.region || "JPY", name: String(h.name).trim().slice(0, HUB_NAME_MAX), areaIds: [...new Set((Array.isArray(h.areaIds) ? h.areaIds : []).map(String))], updatedAt: Number(h.updatedAt) || 0, ...(h.copied ? { copied: true } : {}) } : null);
+function readHubs(uid = hubUser) {
+  let v = null; try { v = JSON.parse(localStorage.getItem(hubStoreKey(uid)) || "null"); } catch (e) {}
+  const map = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
+  return { list: (v && Array.isArray(v.list) ? v.list : []).map(cleanHub).filter(Boolean), unsent: map(v && v.unsent), gone: map(v && v.gone), copiedFrom: map(v && v.copiedFrom) };
+}
+function writeHubs(st, uid = hubUser) { try { localStorage.setItem(hubStoreKey(uid), JSON.stringify(st)); } catch (e) { return false; } window.dispatchEvent(new Event(HUBS_EVT)); return true; }
+const hubToRow = (h) => ({ id: h.id, region: h.region, name: h.name, area_ids: h.areaIds, updated_at: new Date(h.updatedAt || Date.now()).toISOString() });
+const rowToHub = (r) => cleanHub({ id: r.id, region: r.region, name: r.name, areaIds: r.area_ids, updatedAt: Date.parse(r.updated_at) });
+// Once per region: hub names typed in Favourites on this device. The old copy is only read, never changed.
+function copyOldHubNames(uid = hubUser) {
+  const st = readHubs(uid), pre = "cm_favourites_v1:" + uid + ":", suf = ":locations"; let changed = false;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i); if (!k || !k.startsWith(pre) || !k.endsWith(suf)) continue;
+    const region = k.slice(pre.length, -suf.length); if (!region || st.copiedFrom[region]) continue;
+    let old; try { old = (JSON.parse(localStorage.getItem(k)) || {}).hubs; } catch (e) { continue; }
+    if (!old || typeof old !== "object" || !Object.values(old).some((x) => typeof x === "string" && x.trim())) continue;
+    const taken = new Set(st.list.filter((h) => h.region === region).flatMap((h) => h.areaIds));
+    Object.entries(old).forEach(([areaId, raw]) => {
+      const name = typeof raw === "string" ? raw.trim().slice(0, HUB_NAME_MAX) : ""; if (!name || taken.has(String(areaId))) return;
+      taken.add(String(areaId));
+      const same = st.list.find((h) => h.region === region && h.name === name);
+      if (same) { same.areaIds.push(String(areaId)); same.updatedAt = Date.now(); st.unsent[same.id] = same.updatedAt; return; }
+      const h = { id: newReqId(), region, name, areaIds: [String(areaId)], updatedAt: Date.now(), copied: true };
+      st.list.push(h); st.unsent[h.id] = h.updatedAt;
+    });
+    st.copiedFrom[region] = Date.now(); changed = true;
+  }
+  return changed ? writeHubs(st, uid) : true;
+}
+// What the server holds + what this device hasn't sent yet. Pure, so it can be redone if you edit meanwhile.
+function mergeHubs(st, rows) {
+  const server = rows.map(rowToHub).filter((h) => h && !st.gone[h.id]), unsent = {}, list = [];
+  const mine = st.list.filter((h) => st.unsent[h.id]), replaced = new Set(mine.filter((h) => !h.copied).map((h) => h.id));
+  server.forEach((h) => { if (!replaced.has(h.id)) list.push(h); });
+  mine.filter((h) => !h.copied).forEach((h) => { list.push(h); unsent[h.id] = st.unsent[h.id]; });
+  mine.filter((h) => h.copied).forEach(({ copied, ...h }) => {
+    const taken = new Set(list.filter((x) => x.region === h.region).flatMap((x) => x.areaIds)), free = h.areaIds.filter((a) => !taken.has(a));
+    const i = list.findIndex((x) => x.region === h.region && x.name.toLowerCase() === h.name.toLowerCase());
+    if (i < 0) { list.push({ ...h, areaIds: free }); unsent[h.id] = st.unsent[h.id]; return; }
+    if (free.length) { list[i] = { ...list[i], areaIds: [...list[i].areaIds, ...free], updatedAt: Date.now() }; unsent[list[i].id] = list[i].updatedAt; }
+  });
+  return { ...st, list, unsent };
+}
+const hubOffNow = (msg) => { if (!missingTable(msg)) return false; if (!hubServerOff) { hubServerOff = true; console.warn("hubs stay on this device — run migrations/023_hubs.sql"); window.dispatchEvent(new Event(HUBS_EVT)); } return true; };
+// Through the app's one write path: direct when online, in the queue when offline. Confirmed → no longer unsent.
+async function sendHub(id, uid = hubUser) {
+  if (hubServerOff || uid !== hubUser) return;
+  const st = readHubs(uid), at = st.unsent[id], gone = st.gone[id], h = st.list.find((x) => x.id === id);
+  if (!gone && (!at || !h || h.copied)) return;
+  const r = await writeThrough(gone ? { table: HUB_TABLE, op: "delete", match: { id } } : { table: HUB_TABLE, op: "upsert", row: hubToRow(h), onConflict: "id" });
+  if (!r.ok) { if (!hubOffNow(r.error)) console.warn("[hubs] save failed", r.error); return; }
+  if (r.queued || uid !== hubUser) return;
+  const now = readHubs(uid); // only what was sent is confirmed: a newer edit stays unsent
+  if (gone && now.gone[id] === gone) delete now.gone[id]; else if (!gone && now.unsent[id] === at) delete now.unsent[id]; else return;
+  hubEdits++; // a read started before this landed would miss it
+  writeHubs(now, uid);
+}
+const hubsQueued = () => getOutbox().some((o) => o.table === HUB_TABLE);
+async function syncHubs() {
+  const uid = hubUser;
+  if (!uid || hubServerOff || !navigator.onLine || hubsQueued()) return;
+  if (hubSyncBusy) { hubSyncAgain = true; return; }
+  hubSyncBusy = true; hubSyncLast = Date.now();
+  try {
+    for (let i = 0; i < 4; i++) {
+      const { data: s } = await supabase.auth.getSession(), edits = hubEdits;
+      if (!s || !s.session || !s.session.user || s.session.user.id !== uid) return;
+      const res = await supabase.from(HUB_TABLE).select("*");
+      if (res.error) { if (!hubOffNow(res.error.message)) console.warn("[hubs] read failed", res.error.message); return; }
+      if (uid !== hubUser) return;
+      if (edits !== hubEdits) continue; // you changed a hub while this was read: read again
+      const st = readHubs(uid), next = mergeHubs(st, res.data || []);
+      if (JSON.stringify(next) !== JSON.stringify(st) && !writeHubs(next, uid)) return;
+      for (const id of [...Object.keys(next.gone), ...Object.keys(next.unsent)]) await sendHub(id, uid);
+      return;
+    }
+  } catch (e) { console.warn("[hubs] sync failed", e && e.message); }
+  finally { hubSyncBusy = false; if (hubSyncAgain) { hubSyncAgain = false; syncHubsSoon(); } }
+}
+const syncHubsSoon = (ms = 800) => { clearTimeout(hubSyncTimer); hubSyncTimer = setTimeout(syncHubs, ms); };
+// On opening, on coming back (at most once a minute), on reconnecting and once queued changes have gone out. No timer in between.
+function startHubSync(uid) {
+  hubUser = uid; copyOldHubNames(); window.dispatchEvent(new Event(HUBS_EVT));
+  let queued = hubsQueued();
+  const online = () => syncHubsSoon(), back = () => { if (document.visibilityState === "visible" && Date.now() - hubSyncLast > 60000) syncHubsSoon(); };
+  const sent = () => { const q = hubsQueued(); if (queued && !q) syncHubsSoon(); queued = q; };
+  window.addEventListener("online", online); window.addEventListener(OUTBOX_EVT, sent); document.addEventListener("visibilitychange", back);
+  syncHubs();
+  return () => { clearTimeout(hubSyncTimer); window.removeEventListener("online", online); window.removeEventListener(OUTBOX_EVT, sent); document.removeEventListener("visibilitychange", back); };
+}
+// Your edits. An area picked here leaves the hub it was in. Returns "" or what to tell you.
+function saveHub({ id, region, name, areaIds }) {
+  const st = readHubs(), nm = String(name || "").trim().slice(0, HUB_NAME_MAX), now = Date.now(), ids = [...new Set((areaIds || []).map(String))];
+  if (!nm) return "Give the hub a name.";
+  if (st.list.some((h) => h.id !== id && h.region === region && h.name.toLowerCase() === nm.toLowerCase())) return `You already have a hub called ${nm}.`;
+  const hubId = id || newReqId(), changed = [hubId], old = st.list.find((h) => h.id === hubId);
+  st.list = st.list.map((h) => { if (h.id === hubId || h.region !== region || !h.areaIds.some((a) => ids.includes(a))) return h; changed.push(h.id); return { ...h, areaIds: h.areaIds.filter((a) => !ids.includes(a)), updatedAt: now }; });
+  const h = { ...(old || {}), id: hubId, region, name: nm, areaIds: ids, updatedAt: now };
+  st.list = old ? st.list.map((x) => (x.id === hubId ? h : x)) : [...st.list, h];
+  changed.forEach((x) => { st.unsent[x] = now + hubEdits / 1e6; });
+  hubEdits++;
+  if (!writeHubs(st)) return "This device couldn't save the hub. Free some space and try again.";
+  sendHubs(changed); return "";
+}
+function deleteHub(id) {
+  const st = readHubs(), h = st.list.find((x) => x.id === id); if (!h) return "";
+  st.list = st.list.filter((x) => x.id !== id); delete st.unsent[id]; if (!h.copied) st.gone[id] = Date.now();
+  hubEdits++;
+  if (!writeHubs(st)) return "This device couldn't save that. Free some space and try again.";
+  sendHubs([id]); return "";
+}
+async function sendHubs(ids) { for (const id of ids) await sendHub(id); if (readHubs().list.some((h) => h.copied)) syncHubsSoon(); }
+function useHubs() {
+  const { currency } = useTheme();
+  const read = () => ({ ...readHubs(), off: hubServerOff });
+  const [st, setSt] = useState(read);
+  useEffect(() => { const h = () => setSt(read()); h(); window.addEventListener(HUBS_EVT, h); return () => window.removeEventListener(HUBS_EVT, h); }, []);
+  return useMemo(() => {
+    const hubs = st.list.filter((h) => h.region === currency).sort((a, b) => a.name.localeCompare(b.name)), ofArea = {};
+    [...hubs].sort((a, b) => a.updatedAt - b.updatedAt).forEach((h) => h.areaIds.forEach((a) => { ofArea[a] = h.name; }));
+    return { hubs, ofArea, off: st.off, waiting: Object.keys(st.unsent).length + Object.keys(st.gone).length };
+  }, [st, currency]);
+}
+// ── Search near a hub or area: one point each, so one search each ──
+// An area is searched at its own position; one saved without a position uses the middle of its spots.
+function areaPoint(area, pins) {
+  const own = branchPos(area); if (captureCoordinates(own)) return own;
+  return middleOf((pins || []).filter((p) => p.areaId === String(area.id)).map(branchPos).filter(captureCoordinates));
+}
+const middleOf = (pts) => (pts.length ? { lat: pts.reduce((s, p) => s + p.lat, 0) / pts.length, lng: pts.reduce((s, p) => s + p.lng, 0) / pts.length } : null);
+const HUB_EDGE_M = 100; // a little past the outermost area, so the shops around it count too
+function searchPlaces(hubs, areas, pins) {
+  const at = new Map(areas.map((a) => [String(a.id), areaPoint(a, pins)]));
+  const near = (kind, id, name, pt, reach) => (pt ? { key: kind + ":" + id, kind, name, ...pt, reach } : null);
+  return [...hubs.map((h) => { const pts = h.areaIds.map((a) => at.get(a)).filter(Boolean), c = middleOf(pts); return near("hub", h.id, h.name, c, c ? Math.round(Math.max(...pts.map((p) => distanceMeters(c, p)))) + (pts.length > 1 ? HUB_EDGE_M : 0) : 0); }),
+    ...areas.map((a) => near("area", String(a.id), a.name, at.get(String(a.id)), 0))].filter(Boolean);
+}
+// The hub service searches 300 m with no words, 750 m with words, or 3 km. A hub wider than 300 m is asked for "shops".
+function nearSearch(place, query = "", wider = false, kind = "") {
+  const all = !query && place.reach > 300;
+  return [all ? "shops" : query, wider || (!!(all || query) && place.reach > 750), { reuse: true, kind: all ? "shops" : kind, all, near: place }];
+}
+function useSearchPlaces() {
+  const { favouriteAreas = [], stopPins = [] } = useTheme();
+  const { hubs } = useHubs();
+  return useMemo(() => searchPlaces(hubs, favouriteAreas, stopPins), [hubs, favouriteAreas, stopPins]);
+}
+function HubsCard({ onFind }) {
+  const { theme, inputStyle, currency, favouriteAreas = [], favouriteAreaStatus = "ready" } = useTheme();
+  const { hubs, ofArea, off, waiting } = useHubs();
+  const places = useSearchPlaces();
+  const [form, setForm] = useState(null), [err, setErr] = useState(""); // form: { id, name, areaIds }
+  const nameOf = new Map(favouriteAreas.map((a) => [String(a.id), a.name]));
+  const btn = { minHeight: 44, padding: "9px 13px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" };
+  const main = { ...btn, width: "100%", background: theme.primary, color: "#fff", border: "none" };
+  const close = () => { setForm(null); setErr(""); };
+  const save = () => { const e = saveHub({ ...form, region: currency }); if (e) setErr(e); else close(); };
+  const remove = (h) => { if (confirm(`Delete the hub ${h.name}?\n\nIts areas and your entries stay as they are.`)) { const e = deleteHub(h.id); setErr(e); if (!e) setForm(null); } };
+  const edit = () => (
+    <div data-hub-form style={{ borderTop: `1px solid ${theme.cardBorder}`, padding: "12px 0" }}>
+      <input aria-label="Hub name" placeholder="Hub name, e.g. Musashi-Urawa" maxLength={HUB_NAME_MAX} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} style={{ ...inputStyle, fontSize: 16, minHeight: 44, width: "100%" }}/>
+      <div style={{ fontSize: 12.5, color: theme.textMuted, margin: "10px 0 6px" }}>Which areas are in this hub?</div>
+      {!favouriteAreas.length && <div style={{ fontSize: 12.5, color: theme.textMuted }}>{favouriteAreaStatus === "loading" ? "Loading your areas…" : favouriteAreaStatus === "error" ? "Your areas couldn't load. You can add them later." : "No areas yet. Add one under Areas below."}</div>}
+      {favouriteAreas.map((a) => { const id = String(a.id), on = form.areaIds.includes(id), other = ofArea[id] && !(form.id && (hubs.find((h) => h.id === form.id) || { areaIds: [] }).areaIds.includes(id)) ? ofArea[id] : ""; return (
+        <label key={id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44, fontSize: 14, color: theme.text, cursor: "pointer" }}>
+          <input type="checkbox" checked={on} onChange={() => setForm({ ...form, areaIds: on ? form.areaIds.filter((x) => x !== id) : [...form.areaIds, id] })} style={{ width: 20, height: 20, margin: 0, flexShrink: 0 }}/>
+          <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>{a.name}{other && <span style={{ display: "block", fontSize: 11.5, color: theme.textMuted }}>{on ? `Moves here from ${other}` : `In ${other}`}</span>}</span>
+        </label>); })}
+      {err && <p role="alert" style={{ fontSize: 12.5, color: theme.danger, margin: "8px 0 0" }}>{err}</p>}
+      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <button type="button" onClick={close} style={{ ...btn, flex: 1 }}>Cancel</button>
+        <button type="button" onClick={save} disabled={!form.name.trim()} style={{ ...main, flex: 1, opacity: form.name.trim() ? 1 : 0.5 }}>Save hub</button>
+      </div>
+      {form.id && <button type="button" onClick={() => remove(hubs.find((h) => h.id === form.id) || form)} style={{ ...btn, width: "100%", marginTop: 8, background: "transparent", color: theme.danger }}>Delete hub</button>}
+    </div>
+  );
+  return (
+    <section data-places="hubs" aria-label="Hubs" style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 14, padding: "14px 16px", marginBottom: 14 }}>
+      <div style={{ fontSize: 15, fontWeight: 700, color: "#fff" }}>Hubs</div>
+      <div style={{ fontSize: 12, color: theme.textMuted, margin: "2px 0 8px" }}>A hub is a group of your areas, like a station and the shops around it.</div>
+      {hubs.map((h) => { const names = h.areaIds.map((a) => nameOf.get(a)).filter(Boolean), at = places.find((p) => p.key === "hub:" + h.id); return form && form.id === h.id ? <div key={h.id}>{edit()}</div> : (
+        <div key={h.id} data-hub={h.name} style={{ display: "flex", alignItems: "center", gap: 8, padding: "9px 0", borderTop: `1px solid ${theme.cardBorder}` }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: "#fff", overflowWrap: "anywhere" }}>{h.name}</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, overflowWrap: "anywhere" }}>{names.join(" · ") || (h.areaIds.length && favouriteAreaStatus !== "ready" ? "Areas not loaded" : "No areas yet")}{names.length > 0 && !at ? " · no position saved yet" : ""}</div>
+          </div>
+          <button type="button" aria-label={`Edit hub ${h.name}`} onClick={() => { setErr(""); setForm({ id: h.id, name: h.name, areaIds: h.areaIds }); }} style={{ ...btn, background: "transparent", color: theme.primary, border: "none", padding: "9px 6px" }}>Edit</button>
+          <button type="button" aria-label={`Find shops near ${h.name}`} disabled={!at} onClick={() => onFind(at.key)} style={{ ...btn, whiteSpace: "nowrap", opacity: at ? 1 : 0.45 }}>Find shops here</button>
+        </div>); })}
+      {form && !form.id ? edit() : <button type="button" onClick={() => { setErr(""); setForm({ id: null, name: "", areaIds: [] }); }} style={{ ...main, marginTop: 8 }}>+ Add hub</button>}
+      {err && !form && <p role="alert" style={{ fontSize: 12.5, color: theme.danger }}>{err}</p>}
+      {(off || waiting > 0) && hubs.length + waiting > 0 && <div role="status" style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 8 }}>{off ? "Kept on this device for now. Your hubs aren't shared with your other devices yet." : "Saved on this device. Sharing with your other devices…"}</div>}
+    </section>
+  );
+}
+// Smart > Places: everything about where you go, in one list.
+function SmartPlacesView({ allExpenses, onFind, onPendingSpots }) {
+  const { theme, reloadAreas } = useTheme();
+  const places = useSearchPlaces(), head = { fontSize: 15, fontWeight: 700, color: "#fff", margin: "4px 2px 8px" };
+  return (
+    <div className="cm-fade" style={{ maxWidth: 680, margin: "0 auto" }}>
+      <HubsCard onFind={onFind}/>
+      <section data-places="areas" aria-label="Areas" style={{ marginBottom: 14 }}><div style={head}>Areas</div><ShopAreasPanel allExpenses={allExpenses} onPending={onPendingSpots} onChanged={reloadAreas} canFind={(id) => places.some((p) => p.key === "area:" + id)} onFind={(id) => onFind("area:" + id)}/></section>
+      <section data-places="stops" aria-label="Stop logging"><StopSettings/></section>
+      <section data-places="triggers" aria-label="Payment triggers"><div style={head}>Payment triggers</div><LocationTriggersView/></section>
+    </div>
+  );
+}
+
 // ── SHARED PATTERNS SETTINGS (migrations/022) · the same groups, trips and answers on every device ──
 // Each setting is saved here first, then merged item by item with the shared copy. "base" is the last copy both
 // sides agreed on: an item missing here but in base was removed here; one missing in base is new. So changes made
@@ -2960,7 +3187,7 @@ function branchBreakdown(rows, limit = 5) {
 }
 const removeStopBlock = (id) => { writeStopBlocks(getStopBlocks().filter((b) => b.id !== id)); enqueue({ table: "cost_management_stop_blocks", op: "delete", match: { id } }); };
 const blockedAt = (pos, cfg) => { const R = Number((cfg || getStopCfg()).blockRadius) || 80; return getStopBlocks().find((b) => distanceMeters(pos, b) <= R) || null; };
-// ── Find shops at stops automatically (Settings → Stop logging; OFF unless you switch it on) ──
+// ── Find shops at stops automatically (Smart → Places → Stop logging; OFF unless you switch it on) ──
 // A new open stop that no saved shop or branch names gets ONE lookup at its own coordinates,
 // through hubPlacesNearby (each call counts against the monthly limit, even a failed one).
 // The answer is a pick list only: nothing is saved until you log the stop. The suggestions stay
@@ -3377,7 +3604,7 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
               )}
               {(() => {
                 const sp = spotFor(s, dr.shop); if (!sp) return null;
-                if (!sp.area) return <div style={{ fontSize: 10.5, color: theme.textDim, marginBottom: 6 }}>Spot not saved: {dr.shop} {sp.count ? `is in ${sp.count} areas` : "isn't in an area"} — add it in Areas to have stops here named.</div>;
+                if (!sp.area) return <div style={{ fontSize: 10.5, color: theme.textDim, marginBottom: 6 }}>Spot not saved: {dr.shop} {sp.count ? `is in ${sp.count} areas` : "isn't in an area"} — add it in Smart → Places to have stops here named.</div>;
                 return (
                   <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 11.5, color: theme.textMuted, marginBottom: 6, cursor: "pointer" }}>
                     <input type="checkbox" checked={dr.remember !== false} onChange={(e) => setDraft(s, { remember: e.target.checked })} disabled={busy} style={{ margin: 0 }} />
@@ -3389,7 +3616,7 @@ function StopsPanel({ stops, pins, branches = [], allExpenses = [], shopAreas = 
               <div style={{ display: "flex", gap: 6 }}>
                 <button onClick={() => doLog(s)} disabled={busy || !ready} style={{ ...logBtn, opacity: ready ? 1 : 0.5, cursor: ready ? "pointer" : "not-allowed", background: dup ? theme.warning : logBtn.background, color: dup ? "#1a1000" : "#fff" }}>{dup ? "Log anyway" : "Log"}{ready && !dup ? " " + fmt(amt) : ""}</button>
                 <button onClick={() => onDismiss(s)} disabled={busy} style={dropBtn}>Didn't spend</button>
-                <button onClick={() => { if (confirm(`Never raise a stop here again?\n\n${s.place || "This place"} · ${stopCoords(s)}\n\nUndo it any time in Settings → Triggers.`)) onBlock(s); }} disabled={busy} title="Home, the office — somewhere you never spend" style={{ ...dropBtn, padding: "9px 11px" }}>Never here</button>
+                <button onClick={() => { if (confirm(`Never raise a stop here again?\n\n${s.place || "This place"} · ${stopCoords(s)}\n\nUndo it any time in Smart → Places.`)) onBlock(s); }} disabled={busy} title="Home, the office — somewhere you never spend" style={{ ...dropBtn, padding: "9px 11px" }}>Never here</button>
               </div>
             </div>
           );
@@ -6025,7 +6252,7 @@ function AddCalSheet({ dates, setDates, today, yest, C, chip, theme, onClose, on
 //  and put shops in them. Ranking the Add screen comes later.
 // ═══════════════════════════════════════════
 const fmtDist = (m) => m == null || !isFinite(m) ? null : m < 950 ? Math.round(m / 10) * 10 + "m" : (m / 1000).toFixed(m < 9500 ? 1 : 0) + "km";
-function ShopAreasPanel({ allExpenses = [], onPending }) {
+function ShopAreasPanel({ allExpenses = [], onPending, onChanged, canFind, onFind }) {
   const { theme, supabase, categories, shops, getCatIcon, currency, fetchData } = useTheme();
   const [areas, setAreas] = useState([]);
   const [points, setPoints] = useState([]);
@@ -6054,6 +6281,7 @@ function ShopAreasPanel({ allExpenses = [], onPending }) {
   // PostgREST reports a missing table two ways: "does not exist" (SQL) and
   // "Could not find the table ... in the schema cache" (PGRST205). Match both.
   const isMissingTable = (m = "") => m.includes("does not exist") || m.includes("schema cache");
+  const loadedOnce = useRef(false);
   const load = useCallback(async () => {
     setLoading(true);
     const [aRes, lRes, pRes] = await Promise.all([
@@ -6066,6 +6294,8 @@ function ShopAreasPanel({ allExpenses = [], onPending }) {
     if (pRes.error) { setPoints([]); setPtsErr("Couldn't read spots from Akatsuki: " + hubAreaMsg(pRes.error)); }
     else { setPoints((pRes.data || []).map(normPoint)); setPtsErr(""); }
     setLoading(false);
+    if (loadedOnce.current && onChanged) onChanged(); // you changed an area: the hub and search lists follow
+    loadedOnce.current = true;
   }, [supabase]);
   useEffect(() => { load(); }, [load]);
   // Re-read on every modal open, with maximumAge 0 so this matches what capture() will store —
@@ -6290,6 +6520,7 @@ function ShopAreasPanel({ allExpenses = [], onPending }) {
                   </span>
                 ))}
                 <button onClick={() => { setPicked([]); setNewIn(null); setNewName(""); setPicker(a); }} style={S.add}>+ shop</button>
+                {onFind && (!canFind || canFind(a.id)) && <button type="button" aria-label={`Find shops near ${a.name}`} onClick={() => onFind(a.id)} style={{ ...S.chip, minHeight: 44, fontSize: 13, fontWeight: 600, borderRadius: 10, marginLeft: "auto" }}>Find shops here</button>}
               </div>
               {pending.map(p => {
                 const gap = spotGap(p, a, points);
@@ -6437,10 +6668,9 @@ function ShopAreasPanel({ allExpenses = [], onPending }) {
   );
 }
 
-function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
+function SettingsView({ allExpenses }) {
   const { theme, themeName, changeTheme, inputStyle, labelStyle, supabase, fetchData, categories, tags, shops, getCatIcon } = useTheme();
   const [activeTab, setActiveTab] = useState("categories");
-  const [shopSubTab, setShopSubTab] = useState("list"); // list | areas
   const [toast, setToast] = useState(null);
 
   // Category state
@@ -6583,13 +6813,10 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
         <button onClick={() => setActiveTab("shops")} style={tabStyle(activeTab==="shops")}><span style={{display:"inline-flex",alignItems:"center",gap:6}}><Icon name="store" size={14}/>Shops</span></button>
         <button onClick={() => setActiveTab("tags")} style={tabStyle(activeTab==="tags")}><span style={{display:"inline-flex",alignItems:"center",gap:6}}><Icon name="tag" size={14}/>Tags</span></button>
         <button onClick={() => setActiveTab("rules")} style={tabStyle(activeTab==="rules")}><span style={{display:"inline-flex",alignItems:"center",gap:6}}><Icon name="repeat" size={14}/>Rules</span></button>
-        <button onClick={() => setActiveTab("triggers")} style={tabStyle(activeTab==="triggers")}><span style={{display:"inline-flex",alignItems:"center",gap:6}}><Icon name="pin" size={14}/>Triggers</span></button>
         <button onClick={() => setActiveTab("farebook")} style={tabStyle(activeTab==="farebook")}><span style={{display:"inline-flex",alignItems:"center",gap:6}}><Icon name="train" size={14}/>Fare book</span></button>
       </div>
 
       {activeTab === "rules" && <RecurringView />}
-
-      {activeTab === "triggers" && <><StopSettings /><LocationTriggersView /></>}
 
       {activeTab === "farebook" && <FareBookView />}
 
@@ -6619,12 +6846,6 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
 
       {/* SHOPS TAB */}
       {activeTab === "shops" && (
-        <><div style={{display:"flex",gap:3,padding:3,background:theme.cardBg,borderRadius:10,border:`1px solid ${theme.cardBorder}`,marginBottom:10,width:"fit-content"}}>
-          {[["list","All shops"],["areas","Areas"]].map(([k,label]) => (
-            <button key={k} onClick={() => setShopSubTab(k)} style={{padding:"4px 13px",fontSize:11.5,fontWeight:600,borderRadius:7,border:"none",cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap",display:"inline-flex",alignItems:"center",gap:6,background:shopSubTab===k?theme.primary:"transparent",color:shopSubTab===k?"#fff":theme.textMuted}}>{label}{k==="areas" && pendingSpots>0 && <span title={`${pendingSpots} learned ${pendingSpots===1?"spot":"spots"} to review`} style={{background:"#f59e0b",color:"#1a1000",fontSize:9.5,fontWeight:800,borderRadius:99,minWidth:15,height:15,padding:"0 4px",lineHeight:"15px",textAlign:"center"}}>{pendingSpots}</span>}</button>
-          ))}
-        </div>
-        {shopSubTab === "areas" ? <ShopAreasPanel allExpenses={allExpenses} onPending={onPendingSpots}/> : (
         <div style={{background:theme.cardBg,border:`1px solid ${theme.cardBorder}`,borderRadius:14,padding:"16px"}}>
           <p style={{fontSize:11,color:theme.textDim,marginTop:0,marginBottom:12}}>Manage shops for each category. Favorite shops appear first when adding expenses.</p>
           
@@ -6697,7 +6918,6 @@ function SettingsView({ allExpenses, pendingSpots = 0, onPendingSpots }) {
             </div>
           )}
         </div>
-        )}</>
       )}
 
       {/* TAGS TAB */}
@@ -7538,7 +7758,7 @@ function quickEntrySuggestions(options, selected, locations, areas, pins, positi
   return list.sort((a,b) => Number(!!locations.times?.[b.key] && locations.times[b.key] !== "any") - Number(!!locations.times?.[a.key] && locations.times[a.key] !== "any")
     || (position ? a.distance - b.distance : 0) || b.count - a.count || b.lastDate.localeCompare(a.lastDate)).slice(0,5);
 }
-function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
+function FrequentTransactionsPanel({ allExpenses, userId, compact = false, onManageHubs }) {
   const { theme, inputStyle, currency, fetchData, setView, favouriteAreas = [], favouriteAreaStatus = "ready", stopPins = [] } = useTheme();
   const { insertExpense, modals } = useExpenseMutations({ onChange: fetchData });
   const storageKey = "cm_favourites_v1:" + userId + ":" + currency;
@@ -7569,7 +7789,6 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
   });
   const [filters, setFilters] = useState({hub:"",area:"",nearby:false,radius:1000});
   const [position, setPosition] = useState(null), [locating, setLocating] = useState(false), [locationMessage, setLocationMessage] = useState("");
-  const [organizing, setOrganizing] = useState(false), [hubDrafts, setHubDrafts] = useState({});
   const locationRequest = useRef(0);
   useEffect(() => () => { locationRequest.current++; }, []);
   const saveLocations = next => {
@@ -7591,13 +7810,14 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
     }, () => { if (request !== locationRequest.current) return; setLocating(false); setLocationMessage("Could not get your location. Choose a hub or area manually."); },
     {enableHighAccuracy:true,timeout:12000,maximumAge:60000});
   };
-  const hubs = [...new Set(favouriteAreas.map(a => locations.hubs[a.id]).filter(x => typeof x === "string" && x))].sort();
+  const { hubs: savedHubs, ofArea: hubOf } = useHubs(), hubs = [...new Set(savedHubs.map(h => h.name))];
+  const placed = {...locations, hubs: hubOf}; // the hub names typed here before are kept in storage but no longer read
   const options = useMemo(() => frequentTransactionOptions(allExpenses, currency), [allExpenses, currency]);
-  const locatedOptions = filterFavouriteLocations(options, favouriteAreas, stopPins, locations, filters, position);
+  const locatedOptions = filterFavouriteLocations(options, favouriteAreas, stopPins, placed, filters, position);
   const favourites = locatedOptions.filter(x => selected.includes(x.key));
   const matches = locatedOptions.filter(x => (x.record.shop + " " + (x.record.place_name || "") + " " + x.record.category + " " + x.record.amount).toLowerCase().includes(query.trim().toLowerCase()));
   const freshPosition = [position, currentPos].filter(p => p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && clock - p.t < 120000 && clock - p.t >= -5000 && (p.acc == null || p.acc <= 500)).sort((a,b) => b.t - a.t)[0] || null;
-  const quickItems = quickEntrySuggestions(options, selected, locations, favouriteAreas, stopPins, freshPosition, filters.area, new Date(clock));
+  const quickItems = quickEntrySuggestions(options, selected, placed, favouriteAreas, stopPins, freshPosition, filters.area, new Date(clock));
   const quickReady = quickItems.length > 0 && (!!freshPosition || !!filters.area);
   const openQuick = () => {
     setClock(Date.now()); setCurrentPos(window.cm?.pos || null); setQuickOpen(true); setShopAdded(false); setShopQuery("");
@@ -7674,23 +7894,15 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
       <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
         <button type="button" style={button} disabled={locating} onClick={locate}>{locating ? "Locating…" : "Near me"}</button>
         <button type="button" style={button} onClick={() => { locationRequest.current++; setLocating(false); setPosition(null); setLocationMessage(""); setFilters({hub:"",area:"",nearby:false,radius:1000}); }}>All locations</button>
-        <button type="button" style={button} onClick={() => setOrganizing(v => !v)}>{organizing ? "Close organisation" : "Organise hubs"}</button>
+        {onManageHubs && <button type="button" style={button} onClick={onManageHubs}>Edit hubs</button>}
       </div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginTop:12}}>
         <label style={{color:theme.text,fontSize:12}}>Hub<select aria-label="Favourite hub" value={filters.hub} onChange={e => setFilters({...filters,hub:e.target.value,area:"",nearby:false})} style={{...inputStyle,minHeight:44}}><option value="">All hubs</option>{hubs.map(h => <option key={h} value={h}>{h}</option>)}<option value="__none">No hub assigned</option></select></label>
-        <label style={{color:theme.text,fontSize:12}}>Area<select aria-label="Favourite area" value={filters.area} onChange={e => setFilters({...filters,area:e.target.value,nearby:false})} style={{...inputStyle,minHeight:44}}><option value="">All areas</option><option value="__none">Unassigned</option>{favouriteAreas.filter(a => !filters.hub || (filters.hub === "__none" ? !locations.hubs[a.id] : locations.hubs[a.id] === filters.hub)).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+        <label style={{color:theme.text,fontSize:12}}>Area<select aria-label="Favourite area" value={filters.area} onChange={e => setFilters({...filters,area:e.target.value,nearby:false})} style={{...inputStyle,minHeight:44}}><option value="">All areas</option><option value="__none">Unassigned</option>{favouriteAreas.filter(a => !filters.hub || (filters.hub === "__none" ? !hubOf[a.id] : hubOf[a.id] === filters.hub)).map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
       </div>
       {filters.nearby && <label style={{display:"block",color:theme.text,fontSize:12,marginTop:10}}>Nearby radius<select aria-label="Nearby radius" value={filters.radius} onChange={e => setFilters({...filters,radius:Number(e.target.value)})} style={inputStyle}><option value={500}>500 m</option><option value={1000}>1 km</option><option value={3000}>3 km</option></select></label>}
       <p aria-live="polite" style={{color:theme.textMuted,fontSize:12}}>{locationMessage || "Choose a hub and area, or use Near me."}</p>
       {favouriteAreaStatus !== "ready" && <p role="status" style={{color:theme.textMuted,fontSize:12}}>{favouriteAreaStatus === "error" ? "Saved locations could not fully load. Reload online to retry; All locations still works." : "Loading saved locations…"}</p>}
-      {organizing && <div style={{marginTop:12}}>
-        <p style={{color:theme.textMuted,fontSize:12}}>Group saved areas under your own hub names. These groups and transaction assignments are saved on this device.</p>
-        {!favouriteAreas.length && <p style={{color:theme.textMuted}}>No saved areas. Add areas in the app's location settings first.</p>}
-        {favouriteAreas.map(a => <div key={a.id} style={{marginBottom:12}}>
-          <label style={{color:theme.text,fontSize:13}}>{a.name}<input aria-label={`Hub for ${a.name}`} placeholder="Hub name, e.g. Musashi-Urawa" maxLength={80} value={hubDrafts[a.id] ?? locations.hubs[a.id] ?? ""} onChange={e => setHubDrafts({...hubDrafts,[a.id]:e.target.value})} style={{...inputStyle,marginTop:4}}/></label>
-          <button type="button" style={{...button,marginTop:4}} onClick={() => { saveLocations({...locations,hubs:{...locations.hubs,[a.id]:(hubDrafts[a.id] ?? locations.hubs[a.id] ?? "").trim()}}); setFilters(v => ({...v,hub:"",area:""})); }}>Save hub</button>
-        </div>)}
-      </div>}
     </div>
     {error && <p role="alert" style={{color:theme.danger}}>{error}</p>}
     {choosing ? <div style={{...card,marginTop:12}}>
@@ -7703,7 +7915,7 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
           <strong style={{whiteSpace:"nowrap"}}>{fmt(item.record.amount)}</strong>
         </label>
           <div style={{padding:"4px 10px 12px"}}>
-            <label style={{fontSize:12,color:theme.textMuted}}>Area for this transaction<select aria-label={`Area for ${expenseShopLabel(item.record)} ${fmt(item.record.amount)}`} value={item.area?.id || ""} onChange={e => saveLocations({...locations,assignments:{...locations.assignments,[item.key]:e.target.value}})} style={{...inputStyle,minHeight:44}}><option value="">Unassigned</option>{favouriteAreas.map(a => <option key={a.id} value={a.id}>{locations.hubs[a.id] ? locations.hubs[a.id] + " / " : ""}{a.name}</option>)}</select></label>
+            <label style={{fontSize:12,color:theme.textMuted}}>Area for this transaction<select aria-label={`Area for ${expenseShopLabel(item.record)} ${fmt(item.record.amount)}`} value={item.area?.id || ""} onChange={e => saveLocations({...locations,assignments:{...locations.assignments,[item.key]:e.target.value}})} style={{...inputStyle,minHeight:44}}><option value="">Unassigned</option>{favouriteAreas.map(a => <option key={a.id} value={a.id}>{hubOf[a.id] ? hubOf[a.id] + " / " : ""}{a.name}</option>)}</select></label>
             <label style={{display:"block",fontSize:12,color:theme.textMuted,marginTop:8}}>Quick add time<select aria-label={`Time for ${expenseShopLabel(item.record)} ${fmt(item.record.amount)}`} value={locations.times?.[item.key] || "any"} onChange={e => saveLocations({...locations,times:{...locations.times,[item.key]:e.target.value}})} style={{...inputStyle,minHeight:44}}>{QUICK_TIME_WINDOWS.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           </div>
         </div>)}
@@ -7739,26 +7951,29 @@ function FrequentTransactionsPanel({ allExpenses, userId, compact = false }) {
   </div>;
 }
 
-function SmartEntryView({ allExpenses, dueAdd, userId }) {
+function SmartEntryView({ allExpenses, dueAdd, userId, pendingSpots = 0, onPendingSpots }) {
   const { theme, currency } = useTheme();
   const [seg, setSeg] = useState(() => { try { return localStorage.getItem("cm_smart_seg") || "fare"; } catch (e) { return "fare"; } });
-  const pick = (s) => { setSeg(s); try { localStorage.setItem("cm_smart_seg", s); } catch (e) {} };
-  const segs = [["favourites", "star", "Favourites"], ["fare", "train", "Fare"], ["capture", "crosshair", "Capture"], ["recurring", "repeat", "Recurring"], ["cycling", "bike", "HELLO CYCLING"]];
+  const [find, setFind] = useState(null); // { key, n }: "Find shops here" was tapped in Places
+  const pick = (s, place = null) => { setFind(place); setSeg(s); if (place) window.scrollTo(0, 0); try { localStorage.setItem("cm_smart_seg", s); } catch (e) {} };
+  const segs = [["favourites", "star", "Favourites"], ["fare", "train", "Fare"], ["capture", "crosshair", "Capture"], ["recurring", "repeat", "Recurring"], ["places", "pin", "Places"], ["cycling", "bike", "Cycling"]];
   return (
     <div>
-      <div style={{ maxWidth: 560, margin: "0 auto 14px", display: "grid", gridTemplateColumns: "repeat(2,1fr)", gap: 4, padding: 4, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, boxSizing: "border-box" }}>
+      <div style={{ maxWidth: 560, margin: "0 auto 14px", display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 4, padding: 4, background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, boxSizing: "border-box" }}>
         {segs.map(([id, icon, label]) => (
-          <button type="button" key={id} aria-pressed={seg === id} onClick={() => pick(id)} style={{ gridColumn: id === "cycling" ? "1 / -1" : undefined, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 4px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: seg === id ? theme.primaryGlow : "transparent", color: seg === id ? "#fff" : theme.textMuted }}>
-            <Icon name={icon} size={14}/>{label}
+          <button type="button" key={id} aria-pressed={seg === id} onClick={() => pick(id)} style={{ minWidth: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 4px", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 700, background: seg === id ? theme.primaryGlow : "transparent", color: seg === id ? "#fff" : theme.textMuted }}>
+            <Icon name={icon} size={14}/>{label}{id === "places" && pendingSpots > 0 && <span title={`${pendingSpots} learned ${pendingSpots === 1 ? "spot" : "spots"} to review`} style={{ background: "#f59e0b", color: "#1a1000", fontSize: 9.5, fontWeight: 800, borderRadius: 99, minWidth: 15, height: 15, padding: "0 4px", lineHeight: "15px", textAlign: "center", boxSizing: "border-box" }}>{pendingSpots}</span>}
           </button>
         ))}
       </div>
       {seg === "favourites" ? (
-        <FrequentTransactionsPanel key={userId + ":" + currency} allExpenses={allExpenses} userId={userId} />
+        <FrequentTransactionsPanel key={userId + ":" + currency} allExpenses={allExpenses} userId={userId} onManageHubs={() => pick("places")} />
       ) : seg === "fare" ? (
         <FareCalcView allExpenses={allExpenses} dueAdd={dueAdd} />
       ) : seg === "capture" ? (
-        <ShopCaptureView key={userId + ":" + currency} allExpenses={allExpenses} />
+        <ShopCaptureView key={userId + ":" + currency + (find ? ":" + find.n : "")} allExpenses={allExpenses} startNear={find ? find.key : ""} />
+      ) : seg === "places" ? (
+        <SmartPlacesView key={userId + ":" + currency} allExpenses={allExpenses} onPendingSpots={onPendingSpots} onFind={(key) => pick("capture", { key, n: Date.now() })} />
       ) : seg === "cycling" ? (
         <HelloCyclingView key={userId + ":" + currency} />
       ) : (
@@ -8650,18 +8865,24 @@ function FareBookView() {
 }
 
 // ═══ PHASE C — Location-based Shop Capture + category inference ═══
-function ShopCaptureView({ allExpenses }) {
+function ShopCaptureView({ allExpenses, startNear = "" }) {
   const { theme, inputStyle } = useTheme();
   const finder = useShopFinder(allExpenses);
   const [manualName, setManualName] = useState("");
+  const places = useSearchPlaces(), [nearKey, setNearKey] = useState(startNear); // "" = where you are now
+  const near = places.find(p => p.key === nearKey) || null;
   const entry = useCaptureEntry(allExpenses, finder.catalogue, () => { finder.clear(); setManualName(""); });
   const { form, saving, saved } = entry;
   const locate = (query = "", wider = false, kind = "") => {
     if (finder.isBusy()) return;
     entry.reset();
-    finder.locate(query, wider, kind ? { reuse: true, kind } : {});
+    if (near) finder.locate(...nearSearch(near, query, wider, kind));
+    else finder.locate(query, wider, kind ? { reuse: true, kind } : {});
   };
+  const started = useRef(false); // "Find shops here" searches once, by itself
+  useEffect(() => { if (startNear && near && !started.current) { started.current = true; locate(); } }, [near]);
   const { cands, locErr, search, searching, capped } = finder;
+  const general = search?.all || !search?.query;
   const buttonStyle = { minHeight: 44, padding: "10px 14px", borderRadius: 10, border: `1px solid ${theme.cardBorder}`, background: theme.inputBg, color: theme.text, fontFamily: "inherit", fontSize: 14, fontWeight: 650, cursor: "pointer" };
   const linkStyle = { ...buttonStyle, background: "transparent", color: theme.primary, border: 0, marginRight: 8, padding: "8px 0" };
   return (
@@ -8669,19 +8890,25 @@ function ShopCaptureView({ allExpenses }) {
       <fieldset disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div style={{ background: theme.cardBg, border: `1px solid ${theme.cardBorder}`, borderRadius: 12, padding: 16 }}>
         <div style={{ fontSize: 13.5, fontWeight: 700, color: "#fff", display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}><Icon name="crosshair" size={15}/>Capture this shop</div>
-        <button type="button" onClick={() => { setManualName(""); locate(); }} disabled={searching || !!form} style={{ ...buttonStyle, width: "100%", background: theme.primary, color: "#fff", border: 0 }}>{searching && !search?.query ? "Finding shops…" : "📍 Find shops near me"}</button>
+        {!form && <label style={{ display: "block", fontSize: 13, color: theme.textMuted, margin: "8px 0 10px" }}>Search near
+          <select aria-label="Search near" value={near ? near.key : ""} disabled={searching} onChange={e => { started.current = true; setNearKey(e.target.value); finder.clear(); entry.reset(); }} style={{ ...inputStyle, minHeight: 44, fontSize: 16, marginTop: 4, width: "100%", cursor: "pointer" }}>
+            <option value="">My location now</option>
+            {places.map(p => <option key={p.key} value={p.key}>{p.name}{p.kind === "hub" ? " (hub)" : ""}</option>)}
+          </select>
+        </label>}
+        <button type="button" onClick={() => { setManualName(""); locate(); }} disabled={searching || !!form} style={{ ...buttonStyle, width: "100%", background: theme.primary, color: "#fff", border: 0 }}>{searching && general ? "Finding shops…" : near ? `Find shops near ${near.name}` : "📍 Find shops near me"}</button>
         {!form && <>
-          {shopKindChips({ theme, finder, onKind: (q, many) => { setManualName(""); locate(q, false, many); } })}
+          {shopKindChips({ theme, finder, near: near?.name, onKind: (q, many) => { setManualName(""); locate(q, false, many); } })}
           <form onSubmit={e => { e.preventDefault(); if (manualName.trim()) locate(manualName.trim()); }} style={{ display: "flex", gap: 8, marginTop: 10 }}>
             <input type="search" aria-label="Shop name" placeholder="Shop name, e.g. Daiso" maxLength={100} value={manualName} disabled={searching}
               onChange={e => { setManualName(e.target.value); finder.clear(); entry.reset(); }}
               style={{ ...inputStyle, minWidth: 0, flex: 1, fontSize: 16 }}/>
-            <button type="submit" style={buttonStyle} disabled={searching || !manualName.trim()}>{searching && search?.query ? "Searching…" : "Search nearby"}</button>
+            <button type="submit" style={buttonStyle} disabled={searching || !manualName.trim()}>{searching && !general ? "Searching…" : "Search nearby"}</button>
           </form>
-          <div style={{ marginTop: 8, fontSize: 12, color: theme.textMuted }} aria-live="polite">{shopFinderStatus(finder)}</div>
+          <div style={{ marginTop: 8, fontSize: 12, color: theme.textMuted }} aria-live="polite">{near ? nearStatus(near, finder) : shopFinderStatus(finder)}</div>
           {locErr && <p role="status" style={{ fontSize: 13, color: theme.warning }}>{locErr}</p>}
           {shopFinderList({ theme, cands, disabled: searching, onPick: c => entry.startForm(c.name, c.place_types || [], c), buttonStyle, more: finder.more, onMore: finder.showMore })}
-          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.query, true, search.kind)}>Search farther · 3 km</button>}
+          {search?.query && !search.wider && !searching && !capped && <button type="button" style={linkStyle} onClick={() => locate(search.all ? "" : search.query, true, search.all ? "" : search.kind)}>Search farther · 3 km</button>}
           {manualName.trim() && <button type="button" style={linkStyle} disabled={searching} onClick={() => { finder.setLocErr(""); entry.startForm(manualName.trim(), []); }}>Use typed name manually</button>}
         </>}
         {saved && !form && <div role="status" style={{ fontSize: 13, color: theme.success, marginTop: 10 }}>Expense added.</div>}
@@ -8721,6 +8948,13 @@ function shopFinderStatus(f) {
     : f.candSource === "cache" ? "Remembered search · free" : f.candSource === "google" ? "Google · 1 lookup" : "Saved pins and remembered searches are free.";
   return base + (f.hubCalls != null ? ` · ${f.hubCalls} lookups this month` : "");
 }
+// The line under a hub or area search: where, and what it costs you.
+function nearStatus(near, f) {
+  const cost = f.capped ? "monthly lookup limit reached" : f.candSource === "reused" ? "same search as a moment ago, free" : f.candSource === "cache" ? "remembered search, free"
+    : !f.searching && !f.locErr && f.cands && f.cands.length && !f.candSource ? "your saved shops, free" : "1 search from your monthly limit";
+  const reach = f.search?.wider ? 3000 : 750, far = near.reach > reach && (near.reach > 3000 || f.search) ? ` · covers ${near.reach > 3000 || f.search?.wider ? "3 km" : "750 m"} from its middle, not all of it` : "";
+  return `Near ${near.name} · ${cost}${far}`;
+}
 function useShopFinder(allExpenses) {
   const { shops = [], stopPins = [], branchPins = [], currency = "JPY" } = useTheme();
   const [hubCalls, setHubCalls] = useState(null); // this month's count, as the hub reports it
@@ -8735,14 +8969,14 @@ function useShopFinder(allExpenses) {
   const catalogue = useMemo(() => captureCatalogue(allExpenses, shops), [allExpenses, shops]);
   const clear = () => { setMore(false); setSearch(null); setCands(null); setLocErr(""); setCandSource(null); setCapped(false); };
   const show = (m) => { setCands(m.cands); setCandSource(m.candSource); setCapped(!!m.capped); setLocErr(m.err || ""); if (m.hubCalls != null) setHubCalls(m.hubCalls); };
-  const locate = async (query = "", wider = false, { reuse = false, kind = "" } = {}) => {
+  const locate = async (query = "", wider = false, { reuse = false, kind = "", all = false, near = null } = {}) => {
     if (lookupBusy.current) return;
     lookupBusy.current = true;
     setLocState("locating"); setLocErr(""); setCands(null);
-    setCandSource(null); setCapped(false); setMore(false); setSearch({ query, wider, kind });
+    setCandSource(null); setCapped(false); setMore(false); setSearch({ query, wider, kind, all });
     const asked = kind ? "kind:" + query : query; // a kind lists everything found; a typed name must match
     try {
-      const kept = reuse ? freshKeptPosition() : null;
+      const kept = near ? { lat: near.lat, lng: near.lng } : reuse ? freshKeptPosition() : null; // a chosen hub or area needs no GPS
       const fix = kept ? null : await new Promise((resolve, reject) => {
         if (!navigator.geolocation) { reject(new Error("Location is unavailable. You can enter the shop manually.")); return; }
         navigator.geolocation.getCurrentPosition(resolve, () => reject(new Error("Couldn’t get your location. Allow location access or enter the shop manually.")),
@@ -8753,7 +8987,7 @@ function useShopFinder(allExpenses) {
       if (!captureCoordinates(pos)) throw new Error("Could not get a valid location. You can enter the shop manually.");
       const matches = getPlaceMatches(), slot = [asked, wider, JSON.stringify([matches.same, matches.diff])].join("|"), recent = shopFinderRecent[slot];
       if (reuse && shopFinderReusable(recent, pos, asked, wider)) { show({ ...recent, candSource: recent.capped ? null : "reused" }); return; }
-      const pins = capturePinCandidates([...stopPins, ...branchPins]).filter(p => !kind || captureQueryMatches(p.name, query));
+      const pins = capturePinCandidates([...stopPins, ...branchPins]).filter(p => !kind || all || captureQueryMatches(p.name, query));
       const places = buildPlaces(allExpenses, getBranches(), shops, matches);
       const joined = rows => joinNearbyRows(rows, places, c => { const p = capturePlace(c, allExpenses, catalogue); return { region: currency, shop: p.shop, branch: p.place_name, place_id: p.place_id || "" }; });
       const local = rankCaptureShops(pins, catalogue, query, pos, radius, null, joined);
@@ -8782,9 +9016,9 @@ function useShopFinder(allExpenses) {
     isBusy: () => lookupBusy.current, locate, clear, more, showMore: () => setMore(true) };
 }
 // Plain render helpers (no hooks of their own), so both screens can call them inline.
-function shopKindChips({ theme, finder, onKind }) {
+function shopKindChips({ theme, finder, onKind, near = "" }) {
   return <div role="group" aria-label="Kind of shop" style={{ marginTop: 10 }}>
-    <div style={{ fontSize: 13, color: theme.textMuted, marginBottom: 6 }}>Don't know the name? Pick a kind to see what's near you.</div>
+    <div style={{ fontSize: 13, color: theme.textMuted, marginBottom: 6 }}>Don't know the name? Pick a kind to see what's near {near || "you"}.</div>
     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>{SHOP_KINDS.map(([label, query, many]) => {
       const on = !!finder.search?.kind && finder.search.query === query;
       return <button type="button" key={label} aria-pressed={on} disabled={finder.searching} onClick={() => onKind(query, many)}
@@ -11575,7 +11809,7 @@ function SukkiriRequestsView({ requests, reload }) {
   const fillFromLocation = (reqId, force) => {
     const apply = (pos) => {
       const pin = matchPin(pos, (window.cm.pins || []).filter((p) => p.shop));
-      if (!pin) { setConfLoc("No saved shop at this spot — type it (add a spot in Areas to auto-fill next time)."); return; }
+      if (!pin) { setConfLoc("No saved shop at this spot — type it (add a spot in Smart → Places to auto-fill next time)."); return; }
       setConfShop((cur) => (force || !cur) ? pin.shop : cur);
       setConfCat((cur) => (force || !cur) ? (pin.category || catForShop(pin.shop)) : cur);
       setConfLoc("📍 " + pin.shop + " — from your location");
