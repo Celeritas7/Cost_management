@@ -119,10 +119,19 @@ with its coordinates and place id. Stops near a saved outlet are then named with
 that branch. Until it runs, the list stays on each device and nothing else changes.
 Paste it into Supabase → SQL Editor after review; it is additive and re-runnable.
 
-## 022 · Patterns settings (Dec 30, not applied yet)
+## 022 · Patterns settings (applied)
 
 `022_view_settings.sql` adds `cost_management_view_settings`: one row per setting
 (`groups`, `trips`, `matches`, `leave`), so groups, saved views, trips, "same shop"
 answers and left-out choices are the same on every device. No expense data is stored
 in it. Until it runs, the settings stay on each device and nothing else changes.
+Paste it into Supabase → SQL Editor after review; it is additive and re-runnable.
+
+## 023 · Hubs (not applied yet)
+
+`023_hubs.sql` adds `cost_management_hubs`: one row per hub (a name and the areas in
+it), so Smart › Places shows the same hubs on every device. Area ids are kept as plain
+text; no `akatsuki_*` table is touched and no expense data is stored in it. Until it
+runs, hubs stay on each device. After it runs, the hub names typed in Favourites before
+release 114 are copied in once per device; the old copy on the device is left as it was.
 Paste it into Supabase → SQL Editor after review; it is additive and re-runnable.
